@@ -1,0 +1,259 @@
+"use client";
+
+import { Activity, ArrowUpRight, CircleAlert, Database, RefreshCw, ShieldCheck, WalletCards } from "lucide-react";
+import { useCallback, useEffect, useRef, useState } from "react";
+import { createPublicClient, createWalletClient, custom, http, isAddressEqual, type Address, type Hex } from "viem";
+import { registryAbi, sponsorAbi } from "../lib/contracts";
+import type { AdminData } from "../lib/model";
+import { atlantic, ATLANTIC_CHAIN_ID, ATLANTIC_EXPLORER } from "../lib/network";
+import { ActivityTable, TransactionLink } from "./activity";
+import { PolicyControls, type PolicyChange } from "./policy-controls";
+import { ApiError, api, getBrowserAccount, injectedProvider, messageFor, phrs, shortAddress, signIn, switchAtlantic, useWallet } from "./wallet-provider";
+
+type BrowserAccount = { address: Address; chainId: number };
+type WriteFeedback = { hash: Hex; state: "pending" | "confirmed" | "failed" };
+
+function Analytics({ data, explorer }: { data: AdminData; explorer: string }) {
+  const peak = data.spending.reduce((max, point) => BigInt(point.spendWei) > max ? BigInt(point.spendWei) : max, 0n);
+  return (
+    <>
+      <dl className="admin-metrics">
+        <div><dt>Approved sponsored calls</dt><dd>{data.approvedCount.toLocaleString()}</dd></div>
+        <div><dt>Verified sponsor spend</dt><dd>{phrs(data.verifiedSpendWei, 12)} <span>PHRS</span></dd></div>
+        <div><dt>Locked vault balance</dt><dd>{phrs(data.lockedWei)} <span>PHRS</span></dd></div>
+        <div><dt>Onboarded wallets</dt><dd>{data.onboardedWallets.toLocaleString()}</dd></div>
+      </dl>
+      <div className="admin-analytics-grid">
+        <section className="panel spending-panel" aria-labelledby="spending-title">
+          <div className="section-heading"><span className="action-icon"><Activity size={19} aria-hidden="true" /></span><h2 id="spending-title">Sponsorship expenditure</h2></div>
+          <p className="muted">Settled fees by day in PHRS.</p>
+          {data.spending.length > 0 ? (
+            <ul className="spending-chart">
+              {data.spending.slice(-14).map((point) => (
+                <li key={point.date} title={`${point.date}: ${phrs(point.spendWei, 12)} PHRS across ${point.count} transactions`}>
+                  <span className="chart-value">{phrs(point.spendWei, 8)}</span>
+                  <span className="chart-track"><span style={{ height: `${peak > 0n ? Number(BigInt(point.spendWei) * 100n / peak) : 0}%` }} /></span>
+                  <time dateTime={point.date}>{point.date.slice(5)}</time>
+                </li>
+              ))}
+            </ul>
+          ) : <p className="empty-mini">Verified spend will appear after the first reconciled settlement.</p>}
+        </section>
+        <section className="panel outcomes-panel" aria-labelledby="outcomes-title">
+          <div className="section-heading"><span className="action-icon"><Database size={19} aria-hidden="true" /></span><h2 id="outcomes-title">Transaction outcomes</h2></div>
+          <dl className="outcome-list">
+            <div><dt>Successful sponsored actions</dt><dd>{data.confirmedSucceeded}</dd></div>
+            <div><dt>Sponsor-approved failures</dt><dd>{data.confirmedFailed}</dd></div>
+            <div><dt>Sender-paid failures</dt><dd>{data.senderPaidFailed}</dd></div>
+            <div><dt>Awaiting fee reconciliation</dt><dd>{data.unresolvedCount}</dd></div>
+          </dl>
+        </section>
+      </div>
+      <section className="panel history-panel" aria-labelledby="admin-wallets">
+        <div className="history-head"><div><h2 id="admin-wallets">Wallet usage</h2><p>Usage observed in finalized transactions.</p></div></div>
+        {data.wallets.length ? (
+          <div className="table-scroll">
+            <table className="data-table">
+              <thead><tr><th scope="col">Wallet</th><th scope="col">Sponsored</th><th scope="col">Successful</th><th scope="col">Failed</th><th scope="col">Verified spend</th></tr></thead>
+              <tbody>{data.wallets.map((wallet) => (
+                <tr key={wallet.address}>
+                  <td><a className="transaction-link" href={`${explorer.replace(/\/$/, "")}/address/${wallet.address}`} target="_blank" rel="noreferrer"><code title={wallet.address}>{shortAddress(wallet.address)}</code><ArrowUpRight size={13} aria-hidden="true" /></a></td>
+                  <td>{wallet.sponsored}</td><td>{wallet.succeeded}</td><td>{wallet.failed}</td><td>{phrs(wallet.spendWei, 12)} PHRS</td>
+                </tr>
+              ))}</tbody>
+            </table>
+          </div>
+        ) : <p className="empty-mini">Wallet usage will appear after confirmed sponsorship activity.</p>}
+      </section>
+      <section className="panel history-panel" aria-labelledby="admin-activity">
+        <div className="history-head"><div><h2 id="admin-activity">Sponsor activity</h2><p>Inspect receipts and fee attribution.</p></div></div>
+        <ActivityTable history={data.history} explorer={explorer} includeWallet />
+      </section>
+    </>
+  );
+}
+
+export function AdminConsole() {
+  const { config, configError } = useWallet();
+  const [browser, setBrowser] = useState<BrowserAccount>();
+  const [data, setData] = useState<AdminData>();
+  const [busy, setBusy] = useState<string>();
+  const [error, setError] = useState<string>();
+  const [write, setWrite] = useState<WriteFeedback>();
+  const generation = useRef(0);
+  const working = useRef(false);
+  const requestedSwitch = useRef(false);
+  const explorer = config?.explorerUrl ?? ATLANTIC_EXPLORER;
+  const wrongNetwork = !!browser && browser.chainId !== ATLANTIC_CHAIN_ID;
+  const connected = !!browser;
+
+  const verify = async (switchNetwork = false) => {
+    if (!config?.configured || working.current) return;
+    const operation = ++generation.current;
+    working.current = true;
+    setBusy("Connecting owner wallet…");
+    setError(undefined);
+    try {
+      const provider = injectedProvider();
+      if (switchNetwork) {
+        requestedSwitch.current = true;
+        try { await switchAtlantic(provider); }
+        finally { requestedSwitch.current = false; }
+      }
+      const account = await getBrowserAccount(provider, !switchNetwork);
+      if (generation.current !== operation) return;
+      setBrowser(account);
+      if (account.chainId !== ATLANTIC_CHAIN_ID) return;
+      const client = createWalletClient({ account: account.address, chain: atlantic, transport: custom(provider) });
+      await signIn(account.address, (message) => client.signMessage({ message }));
+      const dashboard = await api<AdminData>("/api/admin");
+      const currentAccount = await getBrowserAccount(provider, false);
+      if (generation.current !== operation) return;
+      if (currentAccount.chainId !== ATLANTIC_CHAIN_ID || !isAddressEqual(account.address, currentAccount.address)) {
+        setBrowser(currentAccount);
+        setError("The wallet changed. Connect the sponsor owner to continue.");
+        return;
+      }
+      if (!isAddressEqual(dashboard.owner, account.address) || !config.sponsor || !isAddressEqual(dashboard.sponsor, config.sponsor)) {
+        setError("Connect the owner of this Atlantic sponsor.");
+        return;
+      }
+      setData(dashboard);
+    } catch (cause) {
+      if (generation.current === operation) setError(cause instanceof Error && cause.message.includes("extension") ? cause.message : messageFor(cause));
+    } finally {
+      if (generation.current === operation) { setBusy(undefined); working.current = false; }
+    }
+  };
+
+  const refresh = useCallback(async (account: BrowserAccount) => {
+    const current = generation.current;
+    try {
+      const dashboard = await api<AdminData>("/api/admin");
+      if (generation.current === current && isAddressEqual(dashboard.owner, account.address)) setData(dashboard);
+    } catch (cause) {
+      if (generation.current === current) {
+        if (cause instanceof ApiError && [401, 403].includes(cause.status)) setData(undefined);
+        setError(messageFor(cause));
+      }
+    }
+  }, []);
+
+  useEffect(() => {
+    if (!connected) return;
+    const provider = injectedProvider();
+    const invalidate = () => {
+      generation.current++;
+      working.current = false;
+      setBusy(undefined);
+      setData(undefined);
+      setWrite(undefined);
+      setBrowser(undefined);
+      setError("The wallet changed. Connect the sponsor owner to continue.");
+    };
+    const handleChain = (chain: string) => {
+      if (requestedSwitch.current && Number(chain) === ATLANTIC_CHAIN_ID) return;
+      invalidate();
+    };
+    provider.on?.("accountsChanged", invalidate);
+    provider.on?.("chainChanged", handleChain);
+    return () => {
+      provider.removeListener?.("accountsChanged", invalidate);
+      provider.removeListener?.("chainChanged", handleChain);
+    };
+  }, [connected]);
+
+  useEffect(() => {
+    if (!data || !browser) return;
+    const timer = setInterval(() => void refresh(browser), 30_000);
+    return () => clearInterval(timer);
+  }, [data, browser, refresh]);
+
+  async function apply(change: PolicyChange) {
+    if (!browser || !data || !config?.sponsor || working.current || wrongNetwork) return false;
+    const operation = ++generation.current;
+    working.current = true;
+    setBusy("Approve the policy transaction in your wallet.");
+    setError(undefined);
+    setWrite(undefined);
+    try {
+      const provider = injectedProvider();
+      const account = await getBrowserAccount(provider, false);
+      if (account.chainId !== ATLANTIC_CHAIN_ID || !isAddressEqual(account.address, browser.address) || !isAddressEqual(account.address, data.owner)) {
+        setData(undefined);
+        setBrowser(account);
+        setError("Connect the sponsor owner on Atlantic to make changes.");
+        return false;
+      }
+      const client = createWalletClient({ account: account.address, chain: atlantic, transport: custom(provider) });
+      const base = { address: data.sponsor, abi: sponsorAbi } as const;
+      let hash: Hex;
+      switch (change.method) {
+        case "pause": hash = await client.writeContract({ ...base, functionName: "setPaused", args: [change.paused] }); break;
+        case "rule": hash = await client.writeContract({ ...base, functionName: "setRule", args: [change.target, change.selector, change.gas, change.price, change.enabled] }); break;
+        case "grant": hash = await client.writeContract({ ...base, functionName: "grantQuota", args: [change.wallet, change.attempts, change.allocation] }); break;
+        case "wallet": hash = await client.writeContract({ ...base, functionName: "setWalletEnabled", args: [change.wallet, change.enabled] }); break;
+        case "budgets": hash = await client.writeContract({ ...base, functionName: "setBudgets", args: [change.global, change.demo] }); break;
+        case "fee": hash = await client.writeContract({ ...base, functionName: "setRegistryGasPrice", args: [change.price] }); break;
+        case "fund": hash = await client.writeContract({ address: config.registry, abi: registryAbi, functionName: "lockFor", args: [data.sponsor], value: change.amount }); break;
+      }
+      if (generation.current !== operation) return false;
+      setWrite({ hash, state: "pending" });
+      setBusy("Waiting for Atlantic confirmation…");
+      const reading = createPublicClient({ chain: atlantic, transport: http(config.rpcUrl) });
+      const receipt = await reading.waitForTransactionReceipt({ hash, timeout: 50_000 });
+      if (generation.current !== operation) return false;
+      const succeeded = receipt.status === "success";
+      setWrite({ hash: receipt.transactionHash, state: succeeded ? "confirmed" : "failed" });
+      await refresh(browser);
+      return succeeded;
+    } catch (cause) {
+      if (generation.current === operation) setError(messageFor(cause));
+      return false;
+    } finally {
+      if (generation.current === operation) { setBusy(undefined); working.current = false; }
+    }
+  }
+
+  return (
+    <div className="admin-page">
+      <header className="admin-heading">
+        <div>
+          <p className="network-label"><ShieldCheck size={16} aria-hidden="true" /> Atlantic Testnet</p>
+          <h1>Sponsor console</h1>
+          <p>Manage sponsorship policy and audit fees settled on Atlantic.</p>
+        </div>
+        {data && <button className="button button-secondary button-small" type="button" onClick={() => browser && void refresh(browser)}><RefreshCw size={15} aria-hidden="true" /> Refresh data</button>}
+      </header>
+      {!data ? (
+        <section className="panel admin-connect">
+          <span className="action-icon"><WalletCards size={24} aria-hidden="true" /></span>
+          <h2>Owner access</h2>
+          <p>Connect the browser wallet that owns the Atlantic sponsor to view analytics and manage its policy.</p>
+          {(configError || (config && !config.configured)) && <p className="notice"><CircleAlert size={16} aria-hidden="true" /> {configError ?? "Set up the Atlantic sponsor deployment to enable the console."}</p>}
+          {wrongNetwork && <p className="notice" role="status"><CircleAlert size={16} aria-hidden="true" /> The owner wallet is on the wrong network.</p>}
+          <button className="button button-primary" type="button" onClick={() => void verify(wrongNetwork)} disabled={!!busy || !config?.configured}>
+            {busy ?? (wrongNetwork ? "Switch to Atlantic" : "Connect owner wallet")}
+          </button>
+          {error && <p className="form-error" role="alert">{error}</p>}
+        </section>
+      ) : (
+        <>
+          <div className="admin-ledger">
+            <span className={`eligibility-pill ${data.paused ? "" : "eligible"}`}><span aria-hidden="true" />{data.paused ? "Paused" : "Policy enabled"}</span>
+            <a className="transaction-link" href={`${explorer.replace(/\/$/, "")}/address/${data.sponsor}`} target="_blank" rel="noreferrer">Sponsor <code>{shortAddress(data.sponsor)}</code><ArrowUpRight size={14} aria-hidden="true" /></a>
+            <span>Finalized block <strong>{data.finalizedBlock}</strong></span>
+            <span>Indexed through <strong>{data.indexedBlock ?? "awaiting sync"}</strong></span>
+          </div>
+          <Analytics data={data} explorer={explorer} />
+          <PolicyControls data={data} busy={!!busy} onChange={apply} onboardingAddress={config?.onboarding} />
+          {(busy || write || error) && <div className="admin-feedback" aria-live="polite">
+            {busy && <p><RefreshCw className="spinner" size={15} aria-hidden="true" /> {busy}</p>}
+            {write && <p>Policy transaction {write.state} <TransactionLink hash={write.hash} explorer={explorer} /></p>}
+            {error && <p className="form-error">{error}</p>}
+          </div>}
+        </>
+      )}
+    </div>
+  );
+}

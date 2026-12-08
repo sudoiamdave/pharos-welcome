@@ -1,0 +1,186 @@
+"use client";
+
+import { ArrowLeft, ArrowUpRight, FileKey2, Plus, WalletCards, X } from "lucide-react";
+import { useEffect, useRef, useState, type ChangeEvent, type FormEvent } from "react";
+import type { Hex } from "viem";
+import { generatePrivateKey, privateKeyToAccount } from "viem/accounts";
+import { useWallet } from "./wallet-provider";
+
+type Mode = "menu" | "create" | "keyfile";
+const maxKeyfileBytes = 256 * 1024;
+
+function assertKeyfile(source: string) {
+  const file = JSON.parse(source) as { version?: unknown; crypto?: unknown; Crypto?: unknown };
+  const parameters = (file.crypto ?? file.Crypto) as {
+    kdf?: unknown;
+    kdfparams?: { n?: number; r?: number; p?: number; c?: number; dklen?: number };
+  } | undefined;
+  const kdf = parameters?.kdfparams;
+  if (file.version !== 3 || !kdf || kdf.dklen !== 32) throw new Error("Unsupported keystore.");
+  const validScrypt = parameters?.kdf === "scrypt" &&
+    Number.isInteger(kdf.n) && kdf.n! >= 1024 && kdf.n! <= 262_144 &&
+    Number.isInteger(kdf.r) && kdf.r! > 0 && kdf.r! <= 8 && kdf.p === 1;
+  const validPbkdf2 = parameters?.kdf === "pbkdf2" && Number.isInteger(kdf.c) && kdf.c! >= 10_000 && kdf.c! <= 1_000_000;
+  if (!validScrypt && !validPbkdf2) throw new Error("Unsupported keystore encryption parameters.");
+}
+
+function downloadKeyfile(json: string, address: string) {
+  const url = URL.createObjectURL(new Blob([json], { type: "application/json" }));
+  const anchor = document.createElement("a");
+  anchor.href = url;
+  anchor.download = `pharos-atlantic-${address.slice(2, 10)}.json`;
+  anchor.click();
+  window.setTimeout(() => URL.revokeObjectURL(url), 5_000);
+}
+
+export function WalletDialog({ open, onClose }: { open: boolean; onClose(): void }) {
+  const dialog = useRef<HTMLDialogElement>(null);
+  const operation = useRef(0);
+  const { connectLocal, connectBrowser } = useWallet();
+  const [mode, setMode] = useState<Mode>("menu");
+  const [password, setPassword] = useState("");
+  const [repeat, setRepeat] = useState("");
+  const [keyfile, setKeyfile] = useState<File | null>(null);
+  const [error, setError] = useState("");
+  const [busy, setBusy] = useState(false);
+
+  useEffect(() => {
+    const node = dialog.current;
+    if (open && node && !node.open) node.showModal();
+    if (!open && node?.open) node.close();
+  }, [open]);
+
+  const reset = () => {
+    operation.current++;
+    setMode("menu");
+    setPassword("");
+    setRepeat("");
+    setKeyfile(null);
+    setError("");
+    setBusy(false);
+  };
+
+  const close = () => {
+    reset();
+    onClose();
+  };
+
+  const choose = (next: Mode) => {
+    reset();
+    setMode(next);
+  };
+
+  function chooseFile(event: ChangeEvent<HTMLInputElement>) {
+    const file = event.target.files?.[0];
+    setKeyfile(file ?? null);
+    setError(file && file.size > maxKeyfileBytes ? "Choose a keyfile smaller than 256 KB." : "");
+  }
+
+  async function submit(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    setError("");
+    if (mode === "create" && password !== repeat) {
+      setError("The passwords must match.");
+      return;
+    }
+    if (mode === "keyfile" && (!keyfile || keyfile.size > maxKeyfileBytes)) {
+      setError("Choose an encrypted Ethereum JSON keyfile under 256 KB.");
+      return;
+    }
+
+    const current = ++operation.current;
+    setBusy(true);
+    try {
+      const { Wallet } = await import("ethers");
+      let privateKey: Hex;
+      let backup: string | undefined;
+      if (mode === "create") {
+        privateKey = generatePrivateKey();
+        backup = await new Wallet(privateKey).encrypt(password);
+      } else if (keyfile) {
+        const source = await keyfile.text();
+        assertKeyfile(source);
+        const unlocked = await Wallet.fromEncryptedJson(source, password);
+        privateKey = unlocked.privateKey as Hex;
+      } else {
+        return;
+      }
+      if (current !== operation.current) return;
+      const signer = privateKeyToAccount(privateKey);
+      if (backup) downloadKeyfile(backup, signer.address);
+      connectLocal(signer);
+      close();
+    } catch {
+      if (current !== operation.current) return;
+      setError(mode === "keyfile" ? "The keyfile could not be opened. Check its format and password." : "The wallet could not be created. Try again.");
+    } finally {
+      if (current === operation.current) setBusy(false);
+    }
+  }
+
+  async function viewBrowser() {
+    const current = ++operation.current;
+    setBusy(true);
+    setError("");
+    try {
+      await connectBrowser();
+      if (current === operation.current) close();
+    } catch (cause) {
+      if (current === operation.current) setError(cause instanceof Error && cause.message.includes("extension")
+        ? cause.message
+        : "No account was connected. Check your browser wallet and try again.");
+    } finally {
+      if (current === operation.current) setBusy(false);
+    }
+  }
+
+  const title = mode === "create" ? "Create a testnet wallet" : mode === "keyfile" ? "Connect encrypted keyfile" : "Connect your wallet";
+  return (
+    <dialog ref={dialog} className="wallet-dialog" aria-labelledby="wallet-dialog-title" onCancel={(event) => { event.preventDefault(); close(); }}>
+      <div className="dialog-head">
+        {mode !== "menu" && (
+          <button className="icon-button" type="button" aria-label="Back to wallet options" onClick={() => choose("menu")}>
+            <ArrowLeft size={18} aria-hidden="true" />
+          </button>
+        )}
+        <button className="icon-button close-dialog" type="button" aria-label="Close wallet menu" onClick={close}>
+          <X size={19} aria-hidden="true" />
+        </button>
+      </div>
+      <h2 id="wallet-dialog-title">{title}</h2>
+      {mode === "menu" ? (
+        <>
+          <p className="muted">Use a dedicated Atlantic keyfile to sign sponsored actions from this browser.</p>
+          <div className="wallet-options">
+            <button type="button" onClick={() => choose("create")} disabled={busy}>
+              <span className="action-icon"><Plus size={19} aria-hidden="true" /></span>
+              <span><strong>Create testnet wallet</strong><small>Generate an address and save the encrypted backup.</small></span>
+              <ArrowUpRight size={16} aria-hidden="true" />
+            </button>
+            <button type="button" onClick={() => choose("keyfile")} disabled={busy}>
+              <span className="action-icon"><FileKey2 size={19} aria-hidden="true" /></span>
+              <span><strong>Connect encrypted keyfile</strong><small>Open your existing Atlantic test wallet.</small></span>
+              <ArrowUpRight size={16} aria-hidden="true" />
+            </button>
+            <button type="button" onClick={viewBrowser} disabled={busy}>
+              <span className="action-icon"><WalletCards size={19} aria-hidden="true" /></span>
+              <span><strong>View browser wallet</strong><small>Check an extension wallet’s Atlantic balance and activity.</small></span>
+              <ArrowUpRight size={16} aria-hidden="true" />
+            </button>
+          </div>
+        </>
+      ) : (
+        <form className="dialog-form" onSubmit={submit}>
+          <p className="muted">{mode === "create"
+            ? "Save your encrypted keyfile and password to reconnect later."
+            : "Choose a dedicated testnet keyfile. It opens locally in this browser."}</p>
+          {mode === "keyfile" && <label>Encrypted JSON keyfile<input type="file" accept=".json,application/json" onChange={chooseFile} required /></label>}
+          <label>Keyfile password<input type="password" maxLength={128} minLength={mode === "create" ? 10 : 1} autoComplete={mode === "create" ? "new-password" : "current-password"} value={password} onChange={(event) => setPassword(event.target.value)} required /></label>
+          {mode === "create" && <label>Confirm password<input type="password" maxLength={128} minLength={10} autoComplete="new-password" value={repeat} onChange={(event) => setRepeat(event.target.value)} required /></label>}
+          <button className="button button-primary" type="submit" disabled={busy}>{busy ? "Opening wallet…" : mode === "create" ? "Create and download keyfile" : "Connect testnet wallet"}</button>
+        </form>
+      )}
+      {error && <p className="form-error" role="alert">{error}</p>}
+    </dialog>
+  );
+}

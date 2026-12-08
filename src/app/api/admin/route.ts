@@ -1,0 +1,4 @@
+export { adminGet as GET } from "@/server/routes";
+
+export const dynamic = "force-dynamic";
+export const runtime = "nodejs";

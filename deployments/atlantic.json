@@ -1,0 +1,29 @@
+{
+  "chainId": 688689,
+  "registry": "0x6971878d08a820dcd2ac83a879752788ade4f6c5",
+  "owner": "0x39eE26Dc97771dFBDcEdc3bcB5107D52b13c4ab1",
+  "issuer": "0x827f4059898529Db0094Af54cdF3a63ca5BE97A0",
+  "enroller": "0xd2c9748ED5EfE04CE2C605BD670304095B323f5d",
+  "nativeCaller": "0x0000000000000000000000000000000000000000",
+  "sponsorshipFeeCapWei": "1000000000",
+  "constructorArguments": [
+    "0x39eE26Dc97771dFBDcEdc3bcB5107D52b13c4ab1",
+    "0x827f4059898529Db0094Af54cdF3a63ca5BE97A0",
+    "0xd2c9748ED5EfE04CE2C605BD670304095B323f5d",
+    "0x6971878d08a820dcd2ac83a879752788ade4f6c5",
+    "0x0000000000000000000000000000000000000000",
+    "1000000000000000000",
+    "500000000000000000",
+    2,
+    "440000000000000"
+  ],
+  "transactions": {
+    "onboardingDeploy": "0x5bbb6a98e029bae26a305f2a58412f5f6526cf737a53c135225c9a8cf36371b0",
+    "fixtureDeploy": "0xb9c6c7a76704b904f56c26f9cccf16f056634485d7cb619ae98a857d4e1c9082",
+    "sponsorDeploy": "0xacf232bffab9c72d8a2cd687663ed178f94f341a4e0d571db3bfb09394044e05"
+  },
+  "onboarding": "0xcd898ad71787c932c1ebe00ed1d20de3eeae7aca",
+  "fixture": "0xe82128e45d0550aa7bf78f61f0a5a9c8ad73b3e6",
+  "sponsor": "0x45fc05647810e97054a80b0d1f878d644b4ace08",
+  "deployedAt": "34190545"
+}
