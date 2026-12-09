@@ -1,42 +1,48 @@
 import { createHash, randomBytes } from "node:crypto";
-import type { DatabaseSync } from "node:sqlite";
 import { verifyMessage, type Address, type Hex } from "viem";
 import { ATLANTIC_CHAIN_ID } from "../lib/network";
-import { inTransaction } from "./db";
+import type { Database } from "./db";
 import { ApiError } from "./http";
 
 const challengeMs = 5 * 60_000;
 const sessionMs = 30 * 60_000;
 const cookieName = "pharos_welcome_session";
 
+type Session = { digest: string; wallet: Address; expiry: Date };
+type Challenge = Session & { origin: string };
+
 export function hashText(text: string): string {
   return createHash("sha256").update(text).digest("hex");
 }
 
-export function createChallenge(db: DatabaseSync, address: Address, origin: string, now = Date.now()) {
-  const expiry = now + challengeMs;
+export async function createChallenge(db: Database, address: Address, origin: string, now = Date.now()) {
+  const expiry = new Date(now + challengeMs);
   const nonce = randomBytes(24).toString("hex");
   const message = [
     "Sign in to Pharos Welcome", origin, "", `Wallet: ${address}`,
-    `Chain ID: ${ATLANTIC_CHAIN_ID}`, `Nonce: ${nonce}`, `Expires: ${new Date(expiry).toISOString()}`,
+    `Chain ID: ${ATLANTIC_CHAIN_ID}`, `Nonce: ${nonce}`, `Expires: ${expiry.toISOString()}`,
   ].join("\n");
-  inTransaction(db, () => {
-    db.prepare("DELETE FROM challenges WHERE expiry <= ?").run(now);
-    const total = db.prepare("SELECT COUNT(*) AS count FROM challenges").get();
-    const own = db.prepare("SELECT COUNT(*) AS count FROM challenges WHERE wallet = ?").get(address);
-    if (Number(total?.count) >= 1000 || Number(own?.count) >= 5) {
+  const challenges = db.collection<Challenge>("challenges");
+  const active = { expiry: { $gt: new Date(now) } };
+  await db.transaction("challenge-capacity", async (session) => {
+    if (await challenges.countDocuments(active, { session, limit: 1000 }) >= 1000 ||
+        await challenges.countDocuments({ ...active, wallet: address }, { session, limit: 5 }) >= 5) {
       throw new ApiError(429, "challenge_limit", "Too many sign-in requests. Try again in a few minutes.");
     }
-    db.prepare("INSERT INTO challenges VALUES (?, ?, ?, ?)").run(hashText(message), address, origin, expiry);
+    await challenges.insertOne({ digest: hashText(message), wallet: address, origin, expiry }, { session });
   });
-  return { message, expiresAt: expiry };
+  return { message, expiresAt: expiry.getTime() };
 }
 
-export async function startSession(db: DatabaseSync, address: Address, message: string, signature: Hex, origin: string, now?: number) {
-  const time = now ?? Date.now();
-  const digest = hashText(message);
-  const match = db.prepare("SELECT 1 FROM challenges WHERE digest=? AND wallet=? AND origin=? AND expiry>?").get(digest, address, origin, time);
-  if (!match) throw new ApiError(401, "challenge_expired", "This sign-in request has expired or already used its one signature.");
+function expiredChallenge() {
+  return new ApiError(401, "challenge_expired", "This sign-in request has expired or already used its one signature.");
+}
+
+export async function startSession(db: Database, address: Address, message: string, signature: Hex, origin: string, now?: number) {
+  const challenges = db.collection<Challenge>("challenges");
+  const criteria = { digest: hashText(message), wallet: address, origin };
+  const match = await challenges.findOne({ ...criteria, expiry: { $gt: new Date(now ?? Date.now()) } });
+  if (!match) throw expiredChallenge();
   let verified = false;
   try {
     verified = await verifyMessage({ address, message, signature });
@@ -45,25 +51,25 @@ export async function startSession(db: DatabaseSync, address: Address, message: 
   }
   if (!verified) throw new ApiError(401, "invalid_signature", "The wallet signature could not be verified.");
   const token = randomBytes(32).toString("hex");
-  const completedAt = now ?? Date.now();
-  inTransaction(db, () => {
-    const deleted = db.prepare("DELETE FROM challenges WHERE digest=? AND expiry>?").run(digest, completedAt);
-    if (!deleted.changes) throw new ApiError(401, "challenge_expired", "This sign-in request has expired or already used its one signature.");
-    db.prepare("DELETE FROM sessions WHERE expiry <= ?").run(completedAt);
-    db.prepare("INSERT INTO sessions VALUES (?, ?, ?)").run(hashText(token), address, completedAt + sessionMs);
+  const sessions = db.collection<Session>("sessions");
+  await db.transaction(null, async (session) => {
+    const completedAt = now ?? Date.now();
+    const consumed = await challenges.deleteOne({ ...criteria, expiry: { $gt: new Date(completedAt) } }, { session });
+    if (!consumed.deletedCount) throw expiredChallenge();
+    await sessions.insertOne({ digest: hashText(token), wallet: address, expiry: new Date(completedAt + sessionMs) }, { session });
   });
   return token;
 }
 
-export function sessionAddress(db: DatabaseSync, token: string, now = Date.now()): Address | null {
+export async function sessionAddress(db: Database, token: string, now = Date.now()): Promise<Address | null> {
   if (!/^[0-9a-f]{64}$/.test(token)) return null;
-  const row = db.prepare("SELECT wallet FROM sessions WHERE digest=? AND expiry>?").get(hashText(token), now);
-  return (row?.wallet as Address | undefined) ?? null;
+  const row = await db.collection<Session>("sessions").findOne({ digest: hashText(token), expiry: { $gt: new Date(now) } });
+  return row?.wallet ?? null;
 }
 
-export function requireSession(db: DatabaseSync, request: Request): Address {
+export async function requireSession(db: Database, request: Request): Promise<Address> {
   const token = request.headers.get("cookie")?.match(/(?:^|;\s*)pharos_welcome_session=([0-9a-f]{64})(?=;|$)/)?.[1] ?? "";
-  const address = sessionAddress(db, token);
+  const address = await sessionAddress(db, token);
   if (!address) throw new ApiError(401, "session_required", "Sign in with your wallet to continue.");
   return address;
 }
@@ -73,9 +79,9 @@ export function sessionCookie(token: string, origin: string): string {
   return `${cookieName}=${token}; Path=/; HttpOnly; SameSite=Strict; Max-Age=${sessionMs / 1000}${secure}`;
 }
 
-export function endSession(db: DatabaseSync, request: Request, origin: string): string {
+export async function endSession(db: Database, request: Request, origin: string): Promise<string> {
   const token = request.headers.get("cookie")?.match(/(?:^|;\s*)pharos_welcome_session=([0-9a-f]{64})(?=;|$)/)?.[1];
-  if (token) db.prepare("DELETE FROM sessions WHERE digest=?").run(hashText(token));
+  if (token) await db.collection<Session>("sessions").deleteOne({ digest: hashText(token) });
   const secure = origin.startsWith("https:") ? "; Secure" : "";
   return `${cookieName}=; Path=/; HttpOnly; SameSite=Strict; Max-Age=0${secure}`;
 }

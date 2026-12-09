@@ -2,7 +2,7 @@ import { getAddress, isAddress, isHex, parseEther, type Address, type Hex } from
 import { privateKeyToAccount } from "viem/accounts";
 import type { AppConfig } from "../lib/model";
 import { ATLANTIC_CHAIN_ID, ATLANTIC_EXPLORER, ATLANTIC_RPC, SPONSOR_REGISTRY } from "../lib/network";
-import { database } from "./db";
+import { database, defaultDatabaseName, validDatabaseName } from "./db";
 import { ApiError } from "./http";
 
 function address(value?: string): Address | null {
@@ -31,7 +31,8 @@ export function settings() {
   const originUrl = url(env.APP_ORIGIN);
   return {
     origin: originUrl ? new URL(originUrl).origin : undefined,
-    dbPath: env.WELCOME_DB_PATH || ".data/welcome.sqlite",
+    dbUri: env.MONGODB_URI?.trim(),
+    dbName: env.MONGODB_DB?.trim() || defaultDatabaseName,
     rpcUrl: url(env.ATLANTIC_RPC_URL),
     sponsor: address(env.WELCOME_SPONSOR_ADDRESS),
     onboarding: address(env.WELCOME_ONBOARDING_ADDRESS),
@@ -75,7 +76,27 @@ export function publicSettings(config: Settings): AppConfig {
   };
 }
 
-export function context() {
-  const config = settings();
-  return { config, db: database(config.dbPath) };
+async function configuredDatabase({ dbUri, dbName }: Settings) {
+  const hosted = process.env.VERCEL === "1";
+  const unavailable = () => new ApiError(503, "storage_unavailable", "Shared MongoDB storage is unavailable.");
+  if (!dbUri || !validDatabaseName(dbName)) throw unavailable();
+  try {
+    if (!dbUri.startsWith("mongodb+srv://") && (hosted || !dbUri.startsWith("mongodb://"))) throw unavailable();
+    if (hosted) {
+      const options = new URL(dbUri).searchParams;
+      for (const [key, value] of options) {
+        const name = key.toLowerCase();
+        if ((["tls", "ssl"].includes(name) && value.toLowerCase() !== "true") ||
+            (["tlsinsecure", "tlsallowinvalidcertificates", "tlsallowinvalidhostnames"].includes(name) &&
+             value.toLowerCase() !== "false")) throw unavailable();
+      }
+    }
+    return await database(dbUri, dbName);
+  } catch {
+    throw unavailable();
+  }
+}
+
+export async function context(config = settings()) {
+  return { config, db: await configuredDatabase(config) };
 }

@@ -12,6 +12,10 @@ Use only Atlantic testnet wallets under your control and a dedicated ZAN or Alch
 
 The deployments finalized in ordinary transactions using the official public RPC. PharosScan's SocialScan command API accepted each contract's standard JSON source verification. The vault remains unfunded. The public bytecode check is reproducible with `forge build && npm run verify:contracts`. [Receipt and bytecode evidence](evidence/atlantic-deployments.json) · [SocialScan verification API](https://thehemera.gitbook.io/explorer-api/verify-smart-contract/verify-smart-contract/verify-with-socialscan-api)
 
+## Confirmed sponsor configuration
+
+The owner enabled the registration, welcome badge, and boundary fixture selectors. Each rule allows up to 220,000 gas at a fee cap of 1 gwei. The separate registry fee cap is also 1 gwei. All four transactions finalized. The setup used 0.000217932 PHRS, leaving 0.007279636 PHRS in the deployer wallet. The registry reported 0 PHRS locked after setup. [Registration rule](https://atlantic.pharosscan.xyz/tx/0x8d725068e49a8737d9911bd20ee716be02e854ce5aa428cf3524c2a26e680a9d) · [Badge rule](https://atlantic.pharosscan.xyz/tx/0x5763602321615a59dd311144c46027691c35ebbee5aa1cfad9ec5f97bd23d154) · [Fixture rule](https://atlantic.pharosscan.xyz/tx/0xdd3a452d0ffde79f56b4a587785ba66ab8ff08132f42255a429b1a681b9367a5) · [Registry cap](https://atlantic.pharosscan.xyz/tx/0x60410e410153ff184a1d58bebf1712d170533bed349faf1ba5f340299c0a34e5)
+
 ## Configure the CLI
 
 Keep a private environment file outside the repository with restrictive permissions. Use separate Atlantic testnet keys for the owner, voucher issuer, demo operator, and A/B/C verification wallets. The demo operator needs ordinary PHRS for grants and enrollment. The issuer signs off-chain. Use a separate warmup wallet so pilot wallet A stays fresh.
@@ -36,7 +40,7 @@ node --env-file=/absolute/private/atlantic.env --import tsx scripts/verify-atlan
 node --env-file=/absolute/private/atlantic.env --import tsx scripts/verify-atlantic.ts
 ```
 
-Use `npm run deploy:atlantic -- --contracts-only` to create the three contracts and save the manifest before vault funding. This mode accepts the official public Atlantic RPC and checks the estimated upper bound before broadcasting. Resume with the default deploy command on the dedicated provider to enable the call rules, set the registry fee cap, and fund the vault.
+Use `npm run deploy:atlantic -- --contracts-only` to create the three contracts and save the manifest before vault funding. This mode accepts the official public Atlantic RPC and checks the estimated upper bound before broadcasting. Use `npm run deploy:atlantic -- --configure-only` to finalize the allowlist rules and registry fee cap for the deployed contracts without a vault deposit. The command accepts the official public Atlantic RPC for these ordinary owner transactions, checks gas estimates, and records each hash before waiting for finality. Resume with the default deploy command and the dedicated endpoint to fund the vault.
 
 The equivalent npm entry points are `npm run deploy:atlantic`, `npm run verify:atlantic -- --pilot`, and `npm run verify:atlantic` with the environment already loaded. For the campaign warmup use `npm run verify:atlantic -- --warmup` with your activated warmup key set as `ATLANTIC_A_KEY`. Run each verification mode once against its starting state. Review the manifest and saved hashes after provider errors before retrying. The deployment resumes its recorded steps.
 
@@ -55,12 +59,44 @@ forge verify-contract --show-standard-json-input <FIXTURE_ADDRESS> contracts/Bou
 
 ## Run the production app
 
-Copy the values named in `.env.example` to `.env.local`. Use the manifest's sponsor, onboarding, and sponsor deployment block. Set the origin to the public HTTPS origin when hosting, keep SQLite on a persistent volume, and generate one random invitation per judge. Set `WELCOME_VAULT_MIN_WEI` and `WELCOME_VAULT_FEE_CAP_WEI` to the minimum and fee cap verified by the pilot. Quote issuance requires the live registry fee cap to match this setting. Give judges their invite and the `/demo` URL. The source can also run locally with the same setup.
+Copy the values named in `.env.example` to `.env.local`. Use the manifest's sponsor, onboarding, and sponsor deployment block. Set `MONGODB_URI` to MongoDB Atlas or a local MongoDB replica set, run `npm run db:init`, and generate one random invitation per judge. Set `WELCOME_VAULT_MIN_WEI` and `WELCOME_VAULT_FEE_CAP_WEI` to the minimum and fee cap verified by the pilot. Quote issuance requires the live registry fee cap to match this setting. Give judges their invite and the `/demo` URL. The source can also run locally with the same setup.
 
 ```sh
 npm run build
 npm start
 ```
+
+## Vercel hosting
+
+The Atlas CLI created project **Pharos Welcome** and the free M0 cluster **pharos-welcome** in AWS US East. The app uses database `pharos_welcome` with a database-scoped read/write user. The local connection settings belong in the ignored `.env.local` file.
+
+Use Atlas CLI for the cluster, database user, and network access. Use the app's `db:init` command to create the database collections and indexes. The app requires a replica set or sharded cluster for transactions. To inspect an existing setup, set `ATLAS_PROJECT_ID` to your project ID and run:
+
+```sh
+atlas auth login
+atlas clusters describe pharos-welcome --projectId "$ATLAS_PROJECT_ID"
+atlas dbusers list --projectId "$ATLAS_PROJECT_ID"
+atlas accessLists list --projectId "$ATLAS_PROJECT_ID"
+npm run db:init
+```
+
+This deployment started with a fresh Atlas database. The retired local SQLite database contained only expired request counters when checked. For an installation with active enrollments or signed operations, stop the old workers and transfer that state before redirecting traffic to Atlas. Finalized logs can rebuild the ledger. Invite assignments and unsubmitted operations need the stored records.
+
+Set these server-side variables in the intended Vercel environment.
+
+| Variable | Value |
+| --- | --- |
+| `APP_ORIGIN` | The exact HTTPS origin judges will open. |
+| `MONGODB_URI` | The authenticated Atlas `mongodb+srv://` connection string using TLS. |
+| `MONGODB_DB` | The environment's database name. The default is `pharos_welcome`. |
+| `CRON_SECRET` | A random secret for the indexer route. Vercel sends it as a bearer token. |
+| Atlantic and app settings | Use the addresses, sponsor deployment block, dedicated RPC, pilot-verified vault floor and fee cap, operator and issuer keys, and invite codes described above. |
+
+Use separate databases and separate Atlantic sponsor deployments with dedicated operators for writable preview and production environments. Nonce reservations and worker leases are scoped to the database. A preview that needs only the interface can omit `ATLANTIC_RPC_URL`. Add the deployment's outbound network access in Atlas before running the hosted smoke test. The hosted runtime returns a storage error when its shared database is missing or unavailable. [MongoDB Atlas driver connections](https://www.mongodb.com/docs/drivers/node/current/connect/connection-targets/) · [Atlas IP access lists](https://www.mongodb.com/docs/atlas/security/ip-access-list/)
+
+Active wallet, admin, and transaction requests schedule a bounded indexer batch. A shared lease allows one worker per deployment namespace and persists progress across invocations. The production schedule in `vercel.json` calls `/api/cron/indexer` daily for limited progress during inactivity. Active traffic schedules more frequent batches. An invocation returns `complete`, `skipped` when another worker holds the lease or the job is cooling down, or `retry` when processing should resume on the next call. [Vercel Cron](https://vercel.com/docs/cron-jobs)
+
+After deploying, open the app at the configured origin. Exercise sign-in, invite redemption, and reopening a pending transaction from a new browser session. Check that the receipt and attribution progress through the shared database, then verify the transaction in Atlantic Explorer.
 
 Before judging, disable the boundary fixture selector through the owner console after collecting its receipts. Activate the pause control if you need to stop new sponsored approvals. Resume after the issue is resolved and the current settings pass preflight.
 

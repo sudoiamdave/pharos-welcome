@@ -1,7 +1,9 @@
+import { randomUUID } from "node:crypto";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { generatePrivateKey, privateKeyToAccount } from "viem/accounts";
+import { closeDatabase } from "../src/server/db";
 import {
-  adminGet, challengePost, configGet, logoutPost, sessionPost, walletGet,
+  adminGet, challengePost, configGet, cronGet, logoutPost, sessionPost, walletGet,
 } from "../src/server/routes";
 
 const origin = "http://localhost:3000";
@@ -16,15 +18,41 @@ function post(path: string, body: unknown, site = origin, cookie?: string) {
 
 function testConfig() {
   vi.stubEnv("APP_ORIGIN", origin);
-  vi.stubEnv("WELCOME_DB_PATH", ":memory:");
+  vi.stubEnv("VERCEL", "");
+  vi.stubEnv("MONGODB_URI", "");
+  vi.stubEnv("MONGODB_DB", "");
   vi.stubEnv("ATLANTIC_RPC_URL", "");
   vi.stubEnv("WELCOME_SPONSOR_ADDRESS", "");
   vi.stubEnv("WELCOME_ONBOARDING_ADDRESS", "");
 }
 
-afterEach(() => vi.unstubAllEnvs());
+afterEach(async () => {
+  await closeDatabase();
+  vi.unstubAllEnvs();
+});
+
+function testHostedConfig() {
+  testConfig();
+  vi.stubEnv("VERCEL", "1");
+  vi.stubEnv("ATLANTIC_RPC_URL", "https://atlantic-fixture.invalid");
+  vi.stubEnv("WELCOME_SPONSOR_ADDRESS", "0x0000000000000000000000000000000000000061");
+  vi.stubEnv("WELCOME_ONBOARDING_ADDRESS", "0x0000000000000000000000000000000000000062");
+  vi.stubEnv("WELCOME_DEPLOY_BLOCK", "100");
+}
 
 describe("backend routes", () => {
+  it("requires the configured bearer token before entering the scheduled indexer", async () => {
+    testConfig();
+    const request = (authorization: string) => new Request(`${origin}/api/cron/indexer`, { headers: { authorization } });
+    vi.stubEnv("CRON_SECRET", "");
+    expect((await cronGet(request("Bearer unexpected"))).status).toBe(401);
+    vi.stubEnv("CRON_SECRET", "test-cron-secret");
+    expect((await cronGet(request("Bearer wrong"))).status).toBe(401);
+    const response = await cronGet(request("Bearer test-cron-secret"));
+    expect(response.status).toBe(503);
+    expect(await response.json()).toMatchObject({ code: "setup_required" });
+  });
+
   it("returns an honest setup state and validates the wallet input", async () => {
     testConfig();
     const config = await configGet();
@@ -37,8 +65,28 @@ describe("backend routes", () => {
     expect(await invalid.json()).toMatchObject({ code: "invalid_wallet" });
   });
 
+  it("reports missing shared storage when a configured Vercel instance handles a request", async () => {
+    testHostedConfig();
+    const response = await configGet();
+    expect(response.status).toBe(503);
+    expect(await response.json()).toMatchObject({ code: "storage_unavailable" });
+  });
+
+  it("keeps MongoDB connection details out of storage errors", async () => {
+    testHostedConfig();
+    vi.stubEnv("MONGODB_URI", "mongodb+srv://fixture:database-fixture-token@storage-fixture.invalid:443");
+    vi.stubEnv("MONGODB_DB", "welcome_routes");
+    const response = await configGet();
+    expect(response.status).toBe(503);
+    expect(await response.json()).toEqual({
+      code: "storage_unavailable", error: "Shared MongoDB storage is unavailable.",
+    });
+  });
+
   it("protects authenticated routes and clears wallet sessions on disconnect", async () => {
     testConfig();
+    vi.stubEnv("MONGODB_URI", process.env.TEST_MONGODB_URI);
+    vi.stubEnv("MONGODB_DB", `welcome_routes_${randomUUID().replaceAll("-", "")}`);
     const account = privateKeyToAccount(generatePrivateKey());
     const denied = await challengePost(post("/api/auth/challenge", { address: account.address }, "https://other.example"));
     expect(denied.status).toBe(403);

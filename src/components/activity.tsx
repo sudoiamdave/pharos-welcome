@@ -1,9 +1,9 @@
 import { ArrowUpRight, Clock3, History } from "lucide-react";
-import type { ActionId, TransactionRecord } from "../lib/model";
+import type { TransactionRecord } from "../lib/model";
 import { phrs, shortAddress } from "./wallet-provider";
 
 const actionLabels: Record<TransactionRecord["action"], string> = {
-  register: "Register my wallet",
+  register: "Register wallet",
   claimBadge: "Claim welcome badge",
   other: "Sponsor policy call",
 };
@@ -15,8 +15,21 @@ const statusLabels: Record<TransactionRecord["status"], string> = {
   rejected: "Rejected",
 };
 
-export function actionLabel(action: ActionId) {
+export function actionLabel(action: TransactionRecord["action"]) {
   return actionLabels[action];
+}
+
+export function TransactionStatus({ status }: { status: TransactionRecord["status"] }) {
+  return (
+    <span className={`transaction-status status-${status}`}>
+      {status === "pending" && <Clock3 size={13} aria-hidden="true" />}
+      {statusLabels[status]}
+    </span>
+  );
+}
+
+export function feePayerLabel(payer: TransactionRecord["payer"]) {
+  return payer === "sponsor" ? "Sponsor" : payer === "sender" ? "Wallet" : "Awaiting fee attribution";
 }
 
 export function TransactionLink({ hash, explorer, children }: {
@@ -27,15 +40,16 @@ export function TransactionLink({ hash, explorer, children }: {
   return (
     <a className="transaction-link" href={`${explorer.replace(/\/$/, "")}/tx/${hash}`} target="_blank" rel="noreferrer" title={hash}>
       {children ?? <code>{shortAddress(hash)}</code>} <ArrowUpRight size={14} aria-hidden="true" />
-      <span className="visually-hidden"> on Atlantic explorer</span>
+      <span className="visually-hidden"> (opens in a new tab)</span>
     </a>
   );
 }
 
-export function ActivityTable({ history, explorer, includeWallet = false }: {
+export function ActivityTable({ history, explorer, includeWallet = false, onInspect }: {
   history: TransactionRecord[];
   explorer: string;
   includeWallet?: boolean;
+  onInspect?(hash: TransactionRecord["hash"]): void;
 }) {
   if (history.length === 0) {
     return (
@@ -47,7 +61,7 @@ export function ActivityTable({ history, explorer, includeWallet = false }: {
   }
 
   return (
-    <div className="table-scroll">
+    <div className="table-scroll" tabIndex={0} role="region" aria-label="Transaction table">
       <table className="data-table">
         <thead><tr><th scope="col">Action</th>{includeWallet && <th scope="col">Wallet</th>}<th scope="col">Status</th><th scope="col">Fee payer</th><th scope="col">Transaction</th></tr></thead>
         <tbody>
@@ -55,12 +69,14 @@ export function ActivityTable({ history, explorer, includeWallet = false }: {
             <tr key={entry.hash}>
               <th scope="row">{actionLabels[entry.action]}</th>
               {includeWallet && <td><code title={entry.wallet}>{shortAddress(entry.wallet)}</code></td>}
-              <td><span className={`transaction-status status-${entry.status}`}>{entry.status === "pending" && <Clock3 size={12} aria-hidden="true" />}{statusLabels[entry.status]}</span>{entry.note && <small>{entry.note}</small>}</td>
+              <td><TransactionStatus status={entry.status} /></td>
               <td>
-                <span>{entry.payer === "sponsor" ? "Sponsor" : entry.payer === "sender" ? "Wallet" : "Unverified"}</span>
-                {entry.payer !== "unresolved" && entry.feeWei !== null && <small>{phrs(entry.feeWei)} PHRS</small>}
+                <span>{feePayerLabel(entry.payer)}</span>
+                {entry.payer !== "unresolved" && entry.feeWei !== null && <small>{phrs(entry.feeWei, 18)} PHRS</small>}
               </td>
-              <td><TransactionLink hash={entry.hash} explorer={explorer} /></td>
+              <td>{onInspect
+                ? <button type="button" className="inline-button" onClick={() => onInspect(entry.hash)} aria-label={`View receipt for ${actionLabel(entry.action)}, ${shortAddress(entry.hash)}`}><code>{shortAddress(entry.hash)}</code></button>
+                : <TransactionLink hash={entry.hash} explorer={explorer} />}</td>
             </tr>
           ))}
         </tbody>

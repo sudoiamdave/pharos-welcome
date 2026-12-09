@@ -18,9 +18,9 @@ export function AppShell({ children }: { children: ReactNode }) {
           </Link>
           <nav className="primary-nav" aria-label="Main navigation">
             <Link href="/" aria-current={pathname === "/" ? "page" : undefined}>Onboarding</Link>
-            <Link href="/demo" aria-current={pathname === "/demo" ? "page" : undefined}>Judge demo</Link>
+            <Link href="/demo" aria-current={pathname === "/demo" ? "page" : undefined}>Demo</Link>
           </nav>
-          <Link className="console-link" href="/admin" aria-current={pathname === "/admin" ? "page" : undefined}>
+          <Link className="console-link" href="/admin" aria-label="Sponsor console" aria-current={pathname === "/admin" ? "page" : undefined}>
             <ShieldCheck size={16} aria-hidden="true" /> <span>Sponsor console</span>
           </Link>
         </div>

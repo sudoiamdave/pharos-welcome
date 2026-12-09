@@ -1,20 +1,37 @@
-import type { DatabaseSync } from "node:sqlite";
+import type { ClientSession, ObjectId, WithId } from "mongodb";
 import { decodeEventLog, getAddress, isAddress, isAddressEqual, zeroAddress, type Address, type Hex } from "viem";
 import { actionFunctions, onboardingAbi, registryAbi, sponsorAbi } from "../lib/contracts";
-import type { ActionId, AdminData, TransactionRecord } from "../lib/model";
+import type { ActionId, AdminData, TransactionRecord, TransactionStatus } from "../lib/model";
 import {
-  checkChain, finalizedBlock, historicalBalance, lockedBalance, rawReceipt, rawTransaction, submission, tag,
+  checkChain, finalizedBlock, historicalBalance, lockedBalance, rawReceipt, rawTransaction, runtime, submission, tag,
   type RawLog, type RawReceipt, type RawTransaction, type Runtime,
 } from "./chain";
-import { inTransaction } from "./db";
+import type { Deployment } from "./config";
+import type { Database } from "./db";
 import { advanceEnrollments } from "./enrollment";
 import { ApiError } from "./http";
 import { classifyReceipt, nativeApproval, reconcilesSponsor, type ReceiptObservation } from "./settlement";
 import { parseVoucherData } from "../lib/voucher";
 import { decodeSignedSponsoredTransaction } from "../lib/native";
+import { claimSyncLease, type SyncLease } from "./sync-lease";
 
-type Pending = { hash: Hex; raw: Hex; record: string; updated: number; last_attempt: number };
-type Indexed = { record: string; canonical_approval: number; settlement: string | null };
+type Operation = {
+  network: string; hash: Hex; wallet: Address; action: ActionId; raw: Hex; record: TransactionRecord;
+  status: TransactionStatus; updated: number; last_attempt: number;
+};
+type SettlementEvidence = { before: string; after: string; registryLogCount: number };
+type Receipt = {
+  network: string; hash: Hex; wallet: Address; record: TransactionRecord; block: number;
+  canonical_approval: boolean; settlement: SettlementEvidence | null;
+};
+type Registration = { network: string; wallet: Address };
+type RuleKey = { network: string; target: Address; selector: Hex };
+
+function storageNumber(value: bigint): number {
+  const number = Number(value);
+  if (!Number.isSafeInteger(number)) throw new Error("Atlantic block number or timestamp is out of range");
+  return number;
+}
 
 function same(left: string | null | undefined, right: string | null | undefined): boolean {
   return typeof left === "string" && typeof right === "string" && left.toLowerCase() === right.toLowerCase();
@@ -88,36 +105,54 @@ async function observe(chain: Runtime, tx: RawTransaction, receipt: RawReceipt, 
   return item;
 }
 
-function storeRecord(db: DatabaseSync, chain: Runtime, record: TransactionRecord, block: bigint, approval: boolean, settlement: string | null) {
-  const network = chain.config.network;
-  db.prepare(`INSERT INTO receipts VALUES (?, ?, ?, ?, ?, ?, ?)
-    ON CONFLICT (network, hash) DO UPDATE SET record=excluded.record,
-      canonical_approval=excluded.canonical_approval, settlement=excluded.settlement`)
-    .run(network, record.hash, record.wallet, JSON.stringify(record), Number(block), Number(approval), settlement);
-  db.prepare("UPDATE operations SET status=?, updated=? WHERE network=? AND hash=?")
-    .run(record.status, Date.now(), network, record.hash);
+async function writeReceipts(db: Database, session: ClientSession, network: string, items: Receipt[]) {
+  if (!items.length) return;
+  const receipts = db.collection<Receipt>("receipts");
+  const existing = await receipts.find({ network, hash: { $in: items.map(({ hash }) => hash) } }, { session }).toArray();
+  const previous = new Map(existing.map((item) => [item.hash, item]));
+  const accepted = items.map((item) => {
+    const current = previous.get(item.hash);
+    if (current && ((current.settlement && !item.settlement) ||
+      (current.record.payer !== "unresolved" && item.record.payer === "unresolved"))) return current;
+    return item;
+  });
+  const changes = accepted.filter((item) => item !== previous.get(item.hash));
+  if (changes.length) await receipts.bulkWrite(changes.map(({ hash, wallet, block, record, canonical_approval, settlement }) => ({
+    updateOne: {
+      filter: { network, hash },
+      update: { $setOnInsert: { network, hash, wallet, block }, $set: { record, canonical_approval, settlement } },
+      upsert: true,
+    },
+  })), { session });
+  const updated = Date.now();
+  await db.collection<Operation>("operations").bulkWrite(accepted.map(({ hash, record }) => ({
+    updateOne: { filter: { network, hash }, update: { $set: { status: record.status, updated } } },
+  })), { session });
 }
 
 async function logs(chain: Runtime, addresses: Address[], from: bigint, to: bigint) {
   return chain.request<RawLog[]>("eth_getLogs", [{ address: addresses, fromBlock: tag(from), toBlock: tag(to) }]);
 }
 
-function writeLogMetadata(db: DatabaseSync, chain: Runtime, source: RawLog[]) {
+function blockMetadata(chain: Runtime, source: RawLog[]) {
+  const network = chain.config.network;
+  const registrations: Registration[] = [];
+  const ruleKeys: RuleKey[] = [];
   for (const log of source) {
     if (same(log.address, chain.config.onboarding)) {
       const onboarding = logEvent(log, "onboarding");
       if (onboarding?.eventName === "Registered") {
-        db.prepare("INSERT OR IGNORE INTO registrations VALUES (?, ?)").run(chain.config.network, getAddress(onboarding.args.wallet));
+        registrations.push({ network, wallet: getAddress(onboarding.args.wallet) });
       }
     }
     if (same(log.address, chain.config.sponsor)) {
       const sponsor = logEvent(log, "sponsor");
       if (sponsor?.eventName === "RuleSet") {
-        db.prepare("INSERT OR IGNORE INTO rule_keys VALUES (?, ?, ?)")
-          .run(chain.config.network, getAddress(sponsor.args.target), sponsor.args.selector);
+        ruleKeys.push({ network, target: getAddress(sponsor.args.target), selector: sponsor.args.selector });
       }
     }
   }
+  return { registrations, ruleKeys };
 }
 
 function relevant(log: RawLog, chain: Runtime): boolean {
@@ -127,14 +162,15 @@ function relevant(log: RawLog, chain: Runtime): boolean {
 
 type Matched = { hash: Hex; tx: RawTransaction; receipt: RawReceipt; observation: ReceiptObservation; action: ActionId | "other" };
 
-async function observedTransaction(db: DatabaseSync, chain: Runtime, hash: Hex, block: bigint, blockHash: Hex, count: number): Promise<Matched> {
+async function observedTransaction(db: Database, chain: Runtime, hash: Hex, block: bigint, blockHash: Hex, count: number): Promise<Matched> {
   const [tx, receipt] = await Promise.all([rawTransaction(chain, hash), rawReceipt(chain, hash)]);
   if (!tx || !receipt || !same(tx.hash, hash) || !same(receipt.transactionHash, hash) ||
       !same(tx.from, receipt.from) || (tx.to !== null || receipt.to !== null) && !same(tx.to, receipt.to) ||
       !same(tx.blockHash, blockHash) || !same(receipt.blockHash, blockHash) || BigInt(receipt.blockNumber) !== block ||
       !same(tx.transactionIndex, receipt.transactionIndex)) throw new Error("Canonical receipt unavailable");
-  const pending = db.prepare("SELECT action FROM operations WHERE network=? AND hash=?")
-    .get(chain.config.network, hash)?.action as ActionId | "other" | undefined;
+  const pending = (await db.collection<Operation>("operations").findOne(
+    { network: chain.config.network, hash }, { projection: { action: 1, _id: 0 } },
+  ))?.action;
   const observation = await observe(chain, tx, receipt, block, count, pending);
   return { hash, tx, receipt, observation, action: pending ?? actionFor(chain, tx) };
 }
@@ -148,161 +184,253 @@ async function verifySettlement(chain: Runtime, block: bigint, approved: Receipt
     // Registry movement event definitions must be independently verified. A
     // block with an unclassified registry log cannot prove settlement here.
     const settled = reconcilesSponsor(prev, after, approved, registryLogs.length !== 0);
-    return { settled, evidence: JSON.stringify({ before: String(prev), after: String(after), registryLogCount: registryLogs.length }) };
+    return { settled, evidence: { before: String(prev), after: String(after), registryLogCount: registryLogs.length } };
   } catch {
     return { settled: false, evidence: null };
   }
 }
 
-async function indexBlock(db: DatabaseSync, chain: Runtime, block: bigint, knownLogs?: RawLog[], extra: Hex[] = []) {
+async function indexBlock(db: Database, chain: Runtime, lease: SyncLease, block: bigint, knownLogs?: RawLog[], extra: Hex[] = []) {
+  lease.signal.throwIfAborted();
   const [header, source] = await Promise.all([
     chain.client.getBlock({ blockNumber: block }),
     knownLogs ?? logs(chain, [chain.config.sponsor, chain.config.onboarding], block, block),
   ]);
-  const hashes = new Set<Hex>([...extra, ...source.filter((log) => relevant(log, chain)).map((log) => log.transactionHash)]);
+  if (source.some((log) => !same(log.blockHash, header.hash) || BigInt(log.blockNumber) !== block)) {
+    throw new Error("Canonical logs unavailable");
+  }
+  const hashes = [...new Set<Hex>([...extra, ...source.filter((log) => relevant(log, chain)).map((log) => log.transactionHash)])];
+  const canonical = new Set(header.transactions.map((hash) => hash.toLowerCase()));
   const observations: Matched[] = [];
-  for (const hash of hashes) {
-    if (!header.transactions.some((canonical) => same(canonical, hash))) throw new Error("Noncanonical transaction");
-    observations.push(await observedTransaction(db, chain, hash, block, header.hash, header.transactions.length));
+  for (let offset = 0; offset < hashes.length; offset += 6) {
+    lease.signal.throwIfAborted();
+    const group = hashes.slice(offset, offset + 6);
+    if (group.some((hash) => !canonical.has(hash.toLowerCase()))) throw new Error("Noncanonical transaction");
+    const matched = await Promise.all(group.map((hash) => observedTransaction(db, chain, hash, block, header.hash, header.transactions.length)));
+    observations.push(...matched);
   }
   const approved = observations.filter(({ observation }) => nativeApproval(observation));
   const { settled, evidence } = await verifySettlement(chain, block, approved.map(({ observation }) => observation));
-  inTransaction(db, () => {
-    writeLogMetadata(db, chain, source);
-    for (const { hash, tx, observation, action } of observations) {
-      const outcome = classifyReceipt(observation, settled);
-      const approval = nativeApproval(observation);
-      const record: TransactionRecord = {
-        ...outcome, hash, wallet: getAddress(tx.from), action,
-        feeWei: outcome.payer === "unresolved" ? null : observation.fee.toString(),
-        blockNumber: String(block), timestamp: Number(header.timestamp) * 1000,
-      };
-      if (outcome.payer === "unresolved") record.note = "The fee could not be reconciled with available Atlantic records.";
-      if (outcome.status === "failed" && observation.success && !observation.applicationEvent) {
-        record.note = "The expected onboarding event was absent from the receipt.";
-      }
-      storeRecord(db, chain, record, block, approval, approval ? evidence : null);
-    }
-  });
-}
-
-function getCursor(db: DatabaseSync, network: string): bigint | null {
-  const cursor = db.prepare("SELECT block FROM cursors WHERE network=?").get(network);
-  return cursor ? BigInt(Number(cursor.block)) : null;
-}
-
-async function backfill(db: DatabaseSync, chain: Runtime, finalized: bigint) {
+  lease.signal.throwIfAborted();
   const network = chain.config.network;
-  const start = (getCursor(db, network) ?? (chain.config.deployBlock - 1n)) + 1n;
+  const blockNumber = storageNumber(block);
+  const timestamp = storageNumber(header.timestamp * 1000n);
+  const { registrations, ruleKeys } = blockMetadata(chain, source);
+  const records = observations.map(({ hash, tx, observation, action }): Receipt => {
+    const outcome = classifyReceipt(observation, settled);
+    const approval = nativeApproval(observation);
+    const wallet = getAddress(tx.from);
+    const record: TransactionRecord = {
+      ...outcome, hash, wallet, action,
+      feeWei: outcome.payer === "unresolved" ? null : observation.fee.toString(),
+      blockNumber: String(block), timestamp,
+      ...(outcome.payer === "unresolved" ? { note: "The fee could not be reconciled with available Atlantic records." } : {}),
+      ...(outcome.status === "failed" && observation.success && !observation.applicationEvent
+        ? { note: "The expected onboarding event was absent from the receipt." } : {}),
+    };
+    return { network, hash, wallet, record, block: blockNumber, canonical_approval: approval, settlement: approval ? evidence : null };
+  });
+  if (registrations.length || ruleKeys.length || records.length) await lease.write(db, async (session) => {
+    if (registrations.length) await db.collection<Registration>("registrations").bulkWrite(registrations.map((filter) => ({
+      updateOne: { filter, update: { $setOnInsert: filter }, upsert: true },
+    })), { session });
+    if (ruleKeys.length) await db.collection<RuleKey>("rule_keys").bulkWrite(ruleKeys.map((filter) => ({
+      updateOne: { filter, update: { $setOnInsert: filter }, upsert: true },
+    })), { session });
+    await writeReceipts(db, session, network, records);
+  });
+  return hashes;
+}
+
+async function getCursor(db: Database, network: string): Promise<bigint | null> {
+  const cursor = await db.collection<{ network: string; block: number }>("cursors").findOne({ network });
+  return cursor ? BigInt(cursor.block) : null;
+}
+
+async function backfill(db: Database, chain: Runtime, lease: SyncLease, finalized: bigint) {
+  const network = chain.config.network;
+  const start = (await getCursor(db, network) ?? (chain.config.deployBlock - 1n)) + 1n;
   if (start > finalized) return;
   const end = start + 255n < finalized ? start + 255n : finalized;
   const source = await logs(chain, [chain.config.sponsor, chain.config.onboarding], start, end);
   const blocks = new Map<bigint, RawLog[]>();
   for (const log of source) {
     const number = BigInt(log.blockNumber);
-    const current = blocks.get(number) ?? [];
-    blocks.set(number, [...current, log]);
+    if (number < start || number > end) throw new Error("Unexpected log block");
+    const events = blocks.get(number);
+    if (events) events.push(log);
+    else blocks.set(number, [log]);
   }
-  for (const [number, events] of blocks) await indexBlock(db, chain, number, events);
-  db.prepare(`INSERT INTO cursors VALUES (?, ?) ON CONFLICT(network) DO UPDATE SET block=max(block, excluded.block)`)
-    .run(network, Number(end));
+  const advance = async (block: bigint) => {
+    const position = storageNumber(block);
+    await lease.write(db, (session) => db.collection<{ network: string; block: number }>("cursors").updateOne(
+      { network }, { $setOnInsert: { network }, $max: { block: position } }, { upsert: true, session },
+    ));
+  };
+  const ordered = [...blocks].sort(([left], [right]) => Number(left - right));
+  for (const [number, events] of ordered.slice(0, 8)) {
+    await indexBlock(db, chain, lease, number, events);
+    await advance(number);
+  }
+  if (blocks.size <= 8) await advance(end);
 }
 
-async function refreshUnresolved(db: DatabaseSync, chain: Runtime) {
+async function refreshUnresolved(db: Database, chain: Runtime, lease: SyncLease) {
   // Reconcile late archive responses without rescanning previously finalized
   // history from the deployment block.
-  const old = db.prepare(`SELECT DISTINCT block FROM receipts WHERE network=? AND canonical_approval=1
-    AND settlement IS NULL ORDER BY block DESC LIMIT 2`).all(chain.config.network);
-  for (const row of old) await indexBlock(db, chain, BigInt(Number(row.block)));
-}
-
-async function refreshPending(db: DatabaseSync, chain: Runtime, finalized: bigint) {
-  const records = db.prepare(`SELECT hash, raw, record, updated, last_attempt FROM operations WHERE network=? AND status='pending'
-    ORDER BY updated LIMIT 12`).all(chain.config.network) as Pending[];
-  const blocks = new Map<bigint, Hex[]>();
-  for (const row of records) {
-    const receipt = await rawReceipt(chain, row.hash);
-    if (receipt) {
-      const block = BigInt(receipt.blockNumber);
-      if (block <= finalized) blocks.set(block, [...(blocks.get(block) ?? []), row.hash]);
-      continue;
-    }
-    const now = Date.now();
-    if (row.last_attempt > now - 12_000) continue;
-    if (await rawTransaction(chain, row.hash)) continue;
-    const { fields } = await decodeSignedSponsoredTransaction(row.raw);
-    const { expiry } = parseVoucherData(fields.payerData);
-    if (expiry > BigInt(Math.floor(now / 1000))) {
-      db.prepare("UPDATE operations SET last_attempt=? WHERE network=? AND hash=? AND status='pending'")
-        .run(now, chain.config.network, row.hash);
-      await submission(chain, row.raw, row.hash);
-    } else if (now - row.updated > 600_000) {
-      const record = JSON.parse(row.record) as TransactionRecord;
-      const expired = { ...record, status: "rejected", note: "The quote expired before a finalized receipt appeared." };
-      db.prepare("UPDATE operations SET updated=?, status='rejected', record=? WHERE network=? AND hash=? AND status='pending'")
-        .run(now, JSON.stringify(expired), chain.config.network, row.hash);
-    }
-  }
-  for (const [block, hashes] of blocks) await indexBlock(db, chain, block, undefined, hashes);
-}
-
-const state = globalThis as typeof globalThis & { welcomeWorkers?: Map<string, { ran: number; busy: boolean; timer: NodeJS.Timeout }> };
-
-export function scheduleSync(db: DatabaseSync, chain: Runtime): void {
-  state.welcomeWorkers ??= new Map();
-  const key = `${chain.config.dbPath}:${chain.config.network}`;
-  let worker = state.welcomeWorkers.get(key);
-  if (!worker) {
-    const timer = setInterval(() => scheduleSync(db, chain), 12_000);
-    timer.unref();
-    worker = { ran: 0, busy: false, timer };
-    state.welcomeWorkers.set(key, worker);
-  }
-  if (worker.busy || Date.now() - worker.ran < 4_000) return;
-  worker.busy = true;
-  const running = worker;
-  void (async () => {
+  const receipts = db.collection<Receipt>("receipts");
+  const next = (after: number) => receipts.findOne({
+    network: chain.config.network, canonical_approval: true, settlement: null, block: { $gt: after },
+  }, { sort: { block: 1 }, projection: { block: 1, _id: 0 } });
+  const start = lease.positions.unresolved_after;
+  const first = await next(start) ?? (start === -1 ? null : await next(-1));
+  if (!first) return;
+  const second = await next(first.block);
+  const blocks = second ? [first.block, second.block] : [first.block];
+  let failed = false;
+  for (const block of blocks) {
+    lease.signal.throwIfAborted();
     try {
-      await checkChain(chain);
-      const head = await finalizedBlock(chain);
-      if (head.number === null) return;
-      const consume = async () => {
-        await refreshPending(db, chain, head.number);
-        await backfill(db, chain, head.number);
-        await refreshUnresolved(db, chain);
-      };
-      const outcomes = await Promise.allSettled([advanceEnrollments(db, chain, head.number), consume()]);
-      if (outcomes.some(({ status }) => status === "rejected")) console.warn("An Atlantic sync task will retry on the next request.");
+      await indexBlock(db, chain, lease, BigInt(block));
     } catch {
-      console.warn("Could not read the finalized Atlantic head.");
-    } finally {
-      running.ran = Date.now();
-      running.busy = false;
+      failed = true;
     }
-  })();
+    await lease.advance("unresolved_after", block);
+  }
+  if (failed) throw new Error("An unresolved block could not be reconciled");
 }
 
-function readRecords(db: DatabaseSync, chain: Runtime, wallet?: Address): TransactionRecord[] {
+async function refreshMissing(db: Database, chain: Runtime, lease: SyncLease, row: WithId<Operation>) {
+  const now = Date.now();
+  if (row.last_attempt > now - 12_000 || await rawTransaction(chain, row.hash)) return;
+  const { fields } = await decodeSignedSponsoredTransaction(row.raw);
+  const { expiry } = parseVoucherData(fields.payerData);
+  const operations = db.collection<Operation>("operations");
+  const pending = { _id: row._id, status: "pending" as const };
+  if (expiry > BigInt(Math.floor(now / 1000))) {
+    const result = await lease.write(db, (session) => operations.updateOne(
+      { ...pending, last_attempt: row.last_attempt }, { $set: { last_attempt: now } }, { session },
+    ));
+    lease.signal.throwIfAborted();
+    if (result.matchedCount) await submission(chain, row.raw, row.hash);
+  } else if (now - row.updated > 600_000) {
+    const record: TransactionRecord = { ...row.record, status: "rejected", note: "The quote expired before a finalized receipt appeared." };
+    await lease.write(db, (session) => operations.updateOne(pending, {
+      $set: { updated: now, status: "rejected", record },
+    }, { session }));
+  }
+}
+
+async function refreshPending(db: Database, chain: Runtime, lease: SyncLease, finalized: bigint) {
+  const start = lease.positions.pending_after;
+  const page = (after: ObjectId | null) => db.collection<Operation>("operations").find({
+    network: chain.config.network, status: "pending", ...(after ? { _id: { $gt: after } } : {}),
+  }).sort({ _id: 1 }).limit(12).toArray();
+  const tail = await page(start);
+  const records = tail.length || !start ? tail : await page(null);
+  const indexed = new Set<Hex>();
+  let failed = false;
+  for (const row of records) {
+    lease.signal.throwIfAborted();
+    try {
+      if (!indexed.has(row.hash)) {
+        const receipt = await rawReceipt(chain, row.hash);
+        if (!receipt) await refreshMissing(db, chain, lease, row);
+        else if (BigInt(receipt.blockNumber) <= finalized) {
+          const hashes = await indexBlock(db, chain, lease, BigInt(receipt.blockNumber), undefined, [row.hash]);
+          for (const hash of hashes) indexed.add(hash);
+        }
+      }
+    } catch {
+      failed = true;
+    }
+    await lease.advance("pending_after", row._id);
+  }
+  if (failed) throw new Error("A pending operation could not be reconciled");
+}
+
+export async function runSync(db: Database, config: Deployment, minIntervalMs = 0): Promise<"complete" | "skipped" | "retry"> {
+  const signal = AbortSignal.timeout(15_000);
+  const lease = await claimSyncLease(db, config.network, signal, minIntervalMs);
+  if (!lease) return "skipped";
+  const chain = runtime(config, signal);
+  try {
+    await checkChain(chain);
+    const head = await finalizedBlock(chain);
+    if (head.number === null) throw new Error("Finalized block unavailable");
+    const tasks = [
+      ["enrollments", advanceEnrollments(db, chain, head.number, lease)],
+      ["pending transactions", refreshPending(db, chain, lease, head.number)],
+      ["chain history", backfill(db, chain, lease, head.number)],
+      ["archive reconciliation", refreshUnresolved(db, chain, lease)],
+    ] as const;
+    const results = await Promise.allSettled(tasks.map(([, task]) => task));
+    const failed = tasks.filter((_, index) => results[index].status === "rejected").map(([label]) => label);
+    if (!failed.length) return "complete";
+    console.warn(`Atlantic sync will retry ${failed.join(", ")}.`);
+    return "retry";
+  } catch {
+    console.warn("Could not read the finalized Atlantic head.");
+    return "retry";
+  } finally {
+    await lease.release();
+  }
+}
+
+export async function history(db: Database, chain: Runtime, wallet?: Address): Promise<TransactionRecord[]> {
   const network = chain.config.network;
-  const scope = wallet ? " AND wallet=?" : "";
-  const parameters = wallet ? [network, wallet] : [network];
-  const indexed = db.prepare(`SELECT record FROM receipts WHERE network=?${scope} ORDER BY block DESC LIMIT 50`).all(...parameters);
-  const pending = db.prepare(`SELECT record FROM operations o WHERE network=?${scope}
-    AND NOT EXISTS (SELECT 1 FROM receipts r WHERE r.network=o.network AND r.hash=o.hash)
-    ORDER BY updated DESC LIMIT 50`).all(...parameters);
-  return [...pending, ...indexed].map(({ record }) => JSON.parse(String(record)) as TransactionRecord).slice(0, 50);
+  const scope = { network, ...(wallet ? { wallet } : {}) };
+  const rows = await db.collection<Operation>("operations").aggregate<{ record: TransactionRecord }>([
+    { $match: scope },
+    { $sort: { updated: -1 } },
+    { $lookup: {
+      from: "receipts", localField: "hash", foreignField: "hash",
+      pipeline: [{ $match: { network } }, { $project: { _id: 1 } }], as: "indexed",
+    } },
+    { $match: { "indexed.0": { $exists: false } } },
+    { $limit: 50 },
+    { $project: { record: 1, group_order: { $literal: 0 }, recent: "$updated" } },
+    { $unionWith: { coll: "receipts", pipeline: [
+      { $match: scope },
+      { $sort: { block: -1 } },
+      { $limit: 50 },
+      { $project: { record: 1, group_order: { $literal: 1 }, recent: "$block" } },
+    ] } },
+    { $sort: { group_order: 1, recent: -1 } },
+    { $limit: 50 },
+  ], { readConcern: { level: "snapshot" } }).toArray();
+  return rows.map(({ record }) => record);
 }
 
-export const history = readRecords;
-
-export function transactionRecord(db: DatabaseSync, chain: Runtime, hash: Hex): TransactionRecord | null {
-  const params = [chain.config.network, hash];
-  const row = db.prepare("SELECT record FROM receipts WHERE network=? AND hash=?").get(...params) ??
-    db.prepare("SELECT record FROM operations WHERE network=? AND hash=?").get(...params);
-  return row ? JSON.parse(String(row.record)) as TransactionRecord : null;
+export async function transactionRecord(db: Database, chain: Runtime, hash: Hex): Promise<TransactionRecord | null> {
+  const filter = { network: chain.config.network, hash };
+  const options = { projection: { record: 1, _id: 0 } };
+  const queued = await db.collection<Operation>("operations").findOne(filter, options);
+  const indexed = await db.collection<Receipt>("receipts").findOne(filter, options);
+  return indexed?.record ?? queued?.record ?? null;
 }
 
-export async function adminData(db: DatabaseSync, chain: Runtime, wallet: Address): Promise<AdminData> {
+async function sponsorRules(db: Database, chain: Runtime, finalized: bigint): Promise<AdminData["rules"]> {
+  const { network, sponsor, onboarding } = chain.config;
+  const indexed = await db.collection<RuleKey>("rule_keys").find({ network }).sort({ target: 1, selector: 1 }).limit(100).toArray();
+  const unindexed = Object.values(actionFunctions)
+    .filter(({ selector }) => !indexed.some((key) => same(key.target, onboarding) && same(key.selector, selector)))
+    .map(({ selector }) => ({ target: onboarding, selector, discovered: false }));
+  const keys = [
+    ...indexed.map(({ target, selector }) => ({ target, selector, discovered: true })),
+    ...unindexed,
+  ];
+  const rules = await Promise.all(keys.map(async ({ target, selector, discovered }) => {
+    const [gasLimit, feeLimit, enabled] = await chain.client.readContract({
+      address: sponsor, abi: sponsorAbi, functionName: "rules", args: [target, selector], blockNumber: finalized,
+    });
+    if (!discovered && gasLimit === 0n && feeLimit === 0n && !enabled) return null;
+    return { target, selector, enabled, gasLimit: String(gasLimit), feeCapWei: String(feeLimit) };
+  }));
+  return rules.filter((rule) => rule !== null);
+}
+
+export async function adminData(db: Database, chain: Runtime, wallet: Address): Promise<AdminData> {
   await checkChain(chain);
   const { sponsor, network, registry } = chain.config;
   const finalized = (await finalizedBlock(chain)).number;
@@ -310,30 +438,24 @@ export async function adminData(db: DatabaseSync, chain: Runtime, wallet: Addres
     chain.client.readContract({ address: sponsor, abi: sponsorAbi, functionName, blockNumber: finalized });
   const owner = await read("owner") as Address;
   if (!isAddressEqual(wallet, owner)) throw new ApiError(403, "owner_required", "Connect the sponsor owner wallet.");
-  scheduleSync(db, chain);
-  const [lockedWei, feeCapWei, globalBudgetWei, allocatedWei, demoBudgetWei, demoAllocatedWei, paused] = await Promise.all([
+  const [lockedWei, feeCapWei, globalBudgetWei, allocatedWei, demoBudgetWei, demoAllocatedWei, paused, rules, indexed, onboarded, cursor, records] = await Promise.all([
     lockedBalance(chain, finalized),
     chain.client.readContract({ address: registry, abi: registryAbi, functionName: "maxGasPriceOf", args: [sponsor], blockNumber: finalized }),
     read("globalBudgetWei"), read("allocatedWei"), read("demoBudgetWei"), read("demoAllocatedWei"), read("paused"),
+    sponsorRules(db, chain, finalized),
+    db.collection<Receipt>("receipts").find({ network }, { projection: { record: 1, canonical_approval: 1, _id: 0 } }).toArray(),
+    db.collection<Registration>("registrations").countDocuments({ network }),
+    getCursor(db, network),
+    history(db, chain),
   ]);
-  const keys = db.prepare("SELECT target, selector FROM rule_keys WHERE network=? ORDER BY target,selector LIMIT 100").all(network)
-    .map((row) => ({ target: row.target as Address, selector: row.selector as Hex }));
-  const rules = await Promise.all(keys.map(async ({ target, selector }) => {
-    const [gasLimit, feeLimit, enabled] = await chain.client.readContract({
-      address: sponsor, abi: sponsorAbi, functionName: "rules", args: [target, selector], blockNumber: finalized,
-    });
-    return { target, selector, enabled, gasLimit: String(gasLimit), feeCapWei: String(feeLimit) };
-  }));
-  const indexed = db.prepare("SELECT record, canonical_approval, settlement FROM receipts WHERE network=?").all(network) as Indexed[];
   let approvedCount = 0, confirmedSucceeded = 0, confirmedFailed = 0, senderPaidFailed = 0, unresolvedCount = 0;
   let verifiedSpend = 0n;
   const byWallet = new Map<Address, AdminData["wallets"][number]>();
   const byDate = new Map<string, AdminData["spending"][number]>();
-  for (const item of indexed) {
-    const record = JSON.parse(item.record) as TransactionRecord;
+  for (const { record, canonical_approval } of indexed) {
     if (record.payer === "unresolved") unresolvedCount++;
     if (record.status !== "confirmed" && record.payer === "sender") senderPaidFailed++;
-    if (!item.canonical_approval) continue;
+    if (!canonical_approval) continue;
     approvedCount++;
     if (record.status === "confirmed") confirmedSucceeded++;
     else confirmedFailed++;
@@ -350,14 +472,12 @@ export async function adminData(db: DatabaseSync, chain: Runtime, wallet: Addres
     byDate.set(date, { date, spendWei: String(BigInt(day.spendWei) + fee), count: day.count + 1 });
     verifiedSpend += fee;
   }
-  const onboarded = db.prepare("SELECT count(*) AS total FROM registrations WHERE network=?").get(network);
-  const cursor = getCursor(db, network);
   return {
     sponsor, owner, finalizedBlock: String(finalized), indexedBlock: cursor === null ? null : String(cursor),
     lockedWei: String(lockedWei), feeCapWei: String(feeCapWei), globalBudgetWei: String(globalBudgetWei),
     allocatedWei: String(allocatedWei), demoBudgetWei: String(demoBudgetWei), demoAllocatedWei: String(demoAllocatedWei), paused: Boolean(paused),
-    approvedCount, confirmedSucceeded, confirmedFailed, senderPaidFailed, onboardedWallets: Number(onboarded?.total ?? 0),
-    verifiedSpendWei: String(verifiedSpend), unresolvedCount, wallets: [...byWallet.values()], history: readRecords(db, chain),
+    approvedCount, confirmedSucceeded, confirmedFailed, senderPaidFailed, onboardedWallets: onboarded,
+    verifiedSpendWei: String(verifiedSpend), unresolvedCount, wallets: [...byWallet.values()], history: records,
     spending: [...byDate.values()].sort((one, two) => one.date.localeCompare(two.date)), rules,
   };
 }

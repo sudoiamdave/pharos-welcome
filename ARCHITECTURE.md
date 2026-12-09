@@ -27,8 +27,9 @@ With the draft's sender-as-caller configuration, a correctly vouched self-paid c
 | `POST /api/enroll` and `POST /api/activation/sweep` | Invite binding, durable operator funding and enrollment, exact 21,000-gas sweep validation, and activation confirmation. |
 | `POST /api/sponsor/prepare` and `POST /api/sponsor/broadcast` | Live preflight, short-lived signed voucher, exact envelope matching, and idempotent submission. |
 | `GET /api/transaction` and `GET /api/admin` | Canonical transaction status and owner-authorized sponsorship reporting. |
+| `GET /api/cron/indexer` | Secret-authenticated catch-up for finalized receipts and queued operations. |
 
-Persist sessions, invites, signed outbox entries, indexed receipts, and chain cursors in SQLite on a persistent volume. The local unlock key remains in browser memory. Operator and issuer keys live in the server configuration. The owner signs policy writes through their wallet. Validate `APP_ORIGIN` for writes, session expiry and action ownership at the routes, and all calls again at the contract.
+Persist sessions, invites, signed outbox entries, indexed receipts, and chain cursors in a MongoDB replica set, using a shared MongoDB Atlas database in hosted environments. MongoDB transactions enforce one-time sign-in and invite reservations. A unique partial index reserves each pending wallet nonce. TTL indexes expire sessions, challenges, quotes, and rate-limit windows. Polling requests and the scheduled endpoint trigger short indexer runs. The worker acquires a shared lease, checks it before committing progress, and leaves cursors for the next invocation. The local unlock key remains in browser memory. Operator and issuer keys live in the server configuration. The owner signs policy writes through their wallet. Validate `APP_ORIGIN` for writes, session expiry and action ownership at the routes, and all calls again at the contract.
 
 ## Fee attribution
 

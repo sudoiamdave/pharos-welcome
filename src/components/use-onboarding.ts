@@ -1,21 +1,21 @@
 "use client";
 
 import { useCallback, useEffect, useRef, useState } from "react";
-import { encodeFunctionData, isAddressEqual, type Address, type Hex } from "viem";
+import { encodeFunctionData, isAddressEqual, type Hex } from "viem";
 import { actionFunctions, onboardingAbi } from "../lib/contracts";
 import type { ActionId, SponsorQuote, TransactionRecord, WalletStatus } from "../lib/model";
 import { parseNativeFields, signSponsoredTransaction } from "../lib/native";
 import { ATLANTIC_CHAIN_ID } from "../lib/network";
-import { api, messageFor, signIn, useWallet } from "./wallet-provider";
+import { api, messageFor, signIn, useWallet, type ConnectedWallet } from "./wallet-provider";
 
 type WalletSnapshot = {
-  address: Address;
+  wallet: ConnectedWallet;
   status?: WalletStatus;
   error?: string;
 };
 
 type WalletOperation = {
-  address: Address;
+  wallet: ConnectedWallet;
   label?: string;
   error?: string;
   pending?: TransactionRecord;
@@ -33,9 +33,9 @@ export function useOnboarding() {
   const requestId = useRef(0);
   const operationId = useRef(0);
   const submissionLocked = useRef(false);
-  const identity = useRef(address);
-  const currentSnapshot = snapshot?.address === address && !wrongNetwork ? snapshot : undefined;
-  const currentOperation = operation?.address === address && !wrongNetwork ? operation : undefined;
+  const identity = useRef(wallet);
+  const currentSnapshot = snapshot?.wallet === wallet && !wrongNetwork ? snapshot : undefined;
+  const currentOperation = operation?.wallet === wallet && !wrongNetwork ? operation : undefined;
   const status = currentSnapshot?.status;
   const pending = currentOperation?.pending;
   const indexedHistory = status?.history ?? [];
@@ -44,28 +44,31 @@ export function useOnboarding() {
     : indexedHistory;
 
   useEffect(() => {
-    identity.current = address;
-    operationId.current++;
-    submissionLocked.current = false;
-  }, [address, wallet?.kind, wrongNetwork]);
+    identity.current = wallet;
+    return () => {
+      identity.current = null;
+      operationId.current++;
+      submissionLocked.current = false;
+    };
+  }, [wallet]);
 
   const refresh = useCallback(async (signal?: AbortSignal) => {
-    if (!address || wrongNetwork) return;
+    if (!wallet || !address || wrongNetwork) return;
     const next = ++requestId.current;
     try {
       const value = await api<WalletStatus>(`/api/wallet?address=${address}`, undefined, signal);
       if (next !== requestId.current || signal?.aborted) return;
       if (!isAddressEqual(address, value.address) || value.chainId !== ATLANTIC_CHAIN_ID) {
-        setSnapshot({ address, error: "Atlantic returned an unexpected account or network." });
+        setSnapshot({ wallet, error: "Atlantic returned an unexpected account or network." });
         return;
       }
-      setSnapshot({ address, status: value });
+      setSnapshot({ wallet, status: { ...value, history: value.history.filter((record) => isAddressEqual(address, record.wallet)) } });
     } catch (error) {
       if (next === requestId.current && !signal?.aborted) {
-        setSnapshot({ address, error: messageFor(error) });
+        setSnapshot((previous) => ({ wallet, status: previous?.wallet === wallet ? previous.status : undefined, error: messageFor(error) }));
       }
     }
-  }, [address, wrongNetwork]);
+  }, [wallet, address, wrongNetwork]);
 
   useEffect(() => {
     if (!address || wrongNetwork) return;
@@ -93,34 +96,33 @@ export function useOnboarding() {
 
   async function run(label: string, execute: (stillConnected: () => boolean) => Promise<TransactionRecord | void>) {
     if (!wallet || wallet.kind !== "local" || submissionLocked.current) return;
-    const operationAddress = wallet.address;
     const current = ++operationId.current;
     submissionLocked.current = true;
-    const stillConnected = () => identity.current === operationAddress && current === operationId.current;
+    const stillConnected = () => identity.current === wallet && current === operationId.current;
     setOperation((previous) => ({
-      address: operationAddress,
+      wallet,
       label,
-      pending: previous?.address === operationAddress ? previous.pending : undefined,
+      pending: previous?.wallet === wallet ? previous.pending : undefined,
     }));
     try {
-      await signIn(operationAddress, (message) => {
+      await signIn(wallet.address, (message) => {
         if (!stillConnected()) throw new Error("Wallet disconnected.");
         return wallet.signer.signMessage({ message });
       });
       if (!stillConnected()) return;
       const submitted = await execute(stillConnected);
       if (stillConnected() && submitted) {
-        setOperation({ address: operationAddress, pending: submitted });
+        setOperation({ wallet, pending: submitted });
       }
-      if (stillConnected()) void refresh();
+      if (stillConnected()) await refresh();
     } catch (error) {
       if (stillConnected()) {
-        setOperation((previous) => ({ ...previous, address: operationAddress, label: undefined, error: messageFor(error) }));
+        setOperation((previous) => ({ ...previous, wallet, label: undefined, error: messageFor(error) }));
       }
     } finally {
       if (stillConnected()) {
         submissionLocked.current = false;
-        setOperation((previous) => previous?.address === operationAddress ? { ...previous, label: undefined } : previous);
+        setOperation((previous) => previous?.wallet === wallet ? { ...previous, label: undefined } : previous);
       }
     }
   }
@@ -133,7 +135,8 @@ export function useOnboarding() {
   }
 
   async function sweep() {
-    if (!wallet || wallet.kind !== "local" || !status?.activation?.sweep || status.balanceWei === null) return;
+    if (!wallet || wallet.kind !== "local" || currentSnapshot?.error || status?.activation?.phase !== "sweep"
+      || !status.activation.sweep || status.balanceWei === null) return;
     const quote = status.activation.sweep;
     await run("Signing activation transfer…", async (stillConnected) => {
       const balance = BigInt(status.balanceWei!);
@@ -155,7 +158,8 @@ export function useOnboarding() {
 
   async function sponsor(action: ActionId) {
     if (!wallet || wallet.kind !== "local" || !config?.onboarding || !config.sponsor
-      || !status?.actions.some((entry) => entry.id === action && entry.eligible)
+      || currentSnapshot?.error || status?.eligibility !== "eligible"
+      || !status.actions.some((entry) => entry.id === action && entry.eligible)
       || inFlight) return;
     const onboarding = config.onboarding;
     const payer = config.sponsor;
@@ -176,5 +180,10 @@ export function useOnboarding() {
     });
   }
 
-  return { status, history, wrongNetwork, busy: currentOperation?.label, error: currentOperation?.error ?? currentSnapshot?.error, enroll, sweep, sponsor, refresh, inFlight };
+  return {
+    status, history, wrongNetwork, busy: currentOperation?.label, readError: currentSnapshot?.error,
+    error: currentOperation?.error ?? currentSnapshot?.error,
+    submitted: pending ? history.find((record) => record.hash === pending.hash) : undefined,
+    enroll, sweep, sponsor, refresh, inFlight,
+  };
 }

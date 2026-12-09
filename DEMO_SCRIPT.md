@@ -4,12 +4,12 @@ Open `/demo` on the configured instance and use your one-time invitation. Start 
 
 | Step | What to do | What to verify |
 | --- | --- | --- |
-| 1 | Connect a dedicated wallet. Create one in the browser for the fresh path or unlock your preactivated zero-PHRS testnet keystore. | The app displays your own address and Pharos Atlantic. |
-| 2 | Check the balance and activation status. | The starting wallet has 0 PHRS. |
-| 3 | Redeem your demo invitation. If the wallet is new, wait for the temporary app-funded grant and approve the balance return. | The app displays the activation evidence, the address stays active, and the ordinary balance returns to zero. An already active wallet goes straight to eligibility. |
-| 4 | Choose **Register on Pharos** and approve the sponsored transaction. | The activity panel shows the pending hash while waiting for the chain. |
-| 5 | Open the confirmed transaction on Atlantic Explorer. | The sender is your wallet, the transaction is type `0x53`, and the receipt shows approval and registration. |
-| 6 | Check the balance and remaining allowance. | The native balance is still 0 PHRS and the accepted sponsorship consumes one attempt. Use the remaining slot to claim the welcome badge if desired. |
+| Connect | In Guide, create a test wallet or unlock the saved keyfile for your preactivated wallet. | The app displays your own address, Atlantic Testnet, and a 0 PHRS starting balance. |
+| Prepare | Enter the invite when prompted. For a fresh wallet, wait for the app-funded grant and approve the balance return. A preactivated wallet goes straight to the allowance check. | The address remains active and the ordinary balance returns to zero. |
+| Register | Review the sponsored action and sign. Open **Transaction details** to track it while it is pending. | The app shows the submitted hash and waits for a finalized receipt. If you reconnect the same wallet, the pending record is available in the guide. |
+| Verify | Open the receipt in Atlantic Explorer and check the remaining allowance. | The sender is your wallet, the transaction type is `0x53`, and the receipt shows approval and registration. Your balance is still 0 PHRS. The sponsor paid the fee when attribution is verified. |
+
+Use **Explore** to visit the four guide stops in the room. **View step** returns you to the controls for that stage. After registration, claim the welcome badge as a second sponsored action when your wallet is eligible.
 
 As the sponsor owner, open `/admin` and sign in with your Atlantic wallet. View the receipt, wallet usage, vault and verified charge. The settlement index can lag transaction inclusion. Its finalized block and index position show when the spending figures have caught up.
 

@@ -1,7 +1,7 @@
 import { closeSync, mkdirSync, openSync, readFileSync, unlinkSync } from "node:fs";
 import { dirname } from "node:path";
 import {
-  encodeDeployData, formatEther, isAddress, isHex, parseEther, toFunctionSelector, zeroAddress,
+  encodeDeployData, encodeFunctionData, formatEther, isAddress, isHex, parseEther, toFunctionSelector, zeroAddress,
   type Abi, type Address, type Hash, type Hex,
 } from "viem";
 import { actionFunctions, registryAbi, sponsorAbi } from "../src/lib/contracts";
@@ -27,21 +27,23 @@ function foundryArtifact(name: string) {
 }
 
 async function deploy() {
-  const command = process.argv.slice(2);
-  requireThat(command.length === 0 || (command.length === 1 && command[0] === "--contracts-only"),
-    "Use deploy:atlantic with no arguments or with --contracts-only");
-  const contractsOnly = command[0] === "--contracts-only";
+  const [mode, ...extra] = process.argv.slice(2);
+  requireThat(!extra.length && (mode === undefined || mode === "--contracts-only" || mode === "--configure-only"),
+    "Use deploy:atlantic with no arguments, --contracts-only or --configure-only");
+  const contractsOnly = mode === "--contracts-only";
+  const configureOnly = mode === "--configure-only";
+  const fundVault = mode === undefined;
   const owner = signer("ATLANTIC_OPERATOR_KEY");
   const issuer = signer("VOUCHER_ISSUER_PRIVATE_KEY");
   const enroller = signer("DEMO_OPERATOR_PRIVATE_KEY");
   requireThat(new Set([owner.address, issuer.address, enroller.address].map((item) => item.toLowerCase())).size === 3,
     "Owner, voucher issuer and demo operator must use separate testnet accounts");
 
-  const depositWei = contractsOnly ? 0n : parseEther(required("ATLANTIC_VAULT_FUND_PHRS"));
+  const depositWei = fundVault ? parseEther(required("ATLANTIC_VAULT_FUND_PHRS")) : 0n;
   const registryFee = BigInt(process.env.ATLANTIC_FEE_CAP_WEI ?? defaultFeeCap);
   const nativeCaller = process.env.ATLANTIC_NATIVE_CALLER?.trim() || zeroAddress;
   requireThat(isAddress(nativeCaller), "ATLANTIC_NATIVE_CALLER must be a verified runtime caller address");
-  requireThat((contractsOnly || depositWei > 0n) && registryFee > 0n && registryFee < 1n << 64n,
+  requireThat((!fundVault || depositWei > 0n) && registryFee > 0n && registryFee < 1n << 64n,
     "Invalid vault funding or fee cap");
 
   const artifacts = {
@@ -49,7 +51,7 @@ async function deploy() {
     sponsor: foundryArtifact("WelcomeSponsor"),
     fixture: foundryArtifact("BoundaryFixture"),
   };
-  const { publicClient: client, wallet } = await connectAtlantic({ allowPublic: contractsOnly });
+  const { publicClient: client, wallet } = await connectAtlantic({ allowPublic: !fundVault });
   const ownerClient = wallet(owner);
   const [latest, ownerWei, registryCode] = await Promise.all([
     client.getBlock({ blockTag: "latest" }), client.getBalance({ address: owner.address }),
@@ -61,8 +63,12 @@ async function deploy() {
   requireThat(registryCode && registryCode !== "0x", "Sponsor Registry code is unavailable");
 
   const previous = loadDeployment();
+  if (configureOnly) {
+    requireThat(previous?.sponsor && previous.onboarding && previous.fixture,
+      "Deploy the Atlantic contracts before configuring the sponsor");
+  }
   requireThat((previous?.transactions.vaultLock ? ownerWei : ownerWei - depositWei) > 0n,
-    contractsOnly ? "Owner needs PHRS for contract deployment gas" :
+    !fundVault ? "Owner needs PHRS for ordinary setup gas" :
       `Owner needs deployment gas and ${formatEther(depositWei)} PHRS for the registry vault`);
   if (previous) {
     requireThat(sameAddress(previous.owner, owner.address) && sameAddress(previous.issuer, issuer.address)
@@ -134,15 +140,31 @@ async function deploy() {
     console.log(`Sponsor ${sponsor}\nOnboarding ${onboarding}\nFixture ${fixture}\nManifest ${path}`);
     return;
   }
-  const rule = (target: Address, selector: Hex) => ownerClient.writeContract({
-    address: sponsor, abi: sponsorAbi, functionName: "setRule", args: [target, selector, rulesGas, registryFee, true],
+  const rule = (target: Address, selector: Hex) => encodeFunctionData({
+    abi: sponsorAbi, functionName: "setRule", args: [target, selector, rulesGas, registryFee, true],
   });
-  await step("registerRule", () => rule(onboarding, actionFunctions.register.selector));
-  await step("badgeRule", () => rule(onboarding, actionFunctions.claimBadge.selector));
-  await step("fixtureRule", () => rule(fixture, toFunctionSelector("record(uint256)")));
-  await step("feeCap", () => ownerClient.writeContract({
-    address: sponsor, abi: sponsorAbi, functionName: "setRegistryGasPrice", args: [registryFee],
+  const setup = {
+    registerRule: rule(onboarding, actionFunctions.register.selector),
+    badgeRule: rule(onboarding, actionFunctions.claimBadge.selector),
+    fixtureRule: rule(fixture, toFunctionSelector("record(uint256)")),
+    feeCap: encodeFunctionData({ abi: sponsorAbi, functionName: "setRegistryGasPrice", args: [registryFee] }),
+  };
+  const quoted = await Promise.all(Object.entries(setup).map(async ([name, data]) => {
+    const estimate = manifest.transactions[name] ? 0n :
+      await client.estimateGas({ account: owner.address, to: sponsor, data, ...fee });
+    return { name, data, gas: estimate + estimate / 5n };
   }));
+  const setupFeeCap = quoted.reduce((total, { gas }) => total + gas * fee.maxFeePerGas, 0n);
+  requireThat(await client.getBalance({ address: owner.address }) > setupFeeCap + plannedDeposit,
+    `Owner balance cannot cover the configuration fee cap (${formatEther(setupFeeCap)} PHRS) and planned deposit`);
+  console.log(`Contract configuration fee bound ${formatEther(setupFeeCap)} PHRS`);
+  for (const { name, data, gas } of quoted) {
+    await step(name, () => ownerClient.sendTransaction({ to: sponsor, data, gas, ...fee }));
+  }
+  if (configureOnly) {
+    console.log(`Sponsor policy configured for ${sponsor}\nManifest ${path}`);
+    return;
+  }
   await step("vaultLock", () => ownerClient.writeContract({
     address: SPONSOR_REGISTRY, abi: registryAbi, functionName: "lockFor", args: [sponsor], value: depositWei,
   }));

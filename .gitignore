@@ -6,7 +6,7 @@ next-env.d.ts
 !.env.example
 out/
 cache/
-broadcast/
+/broadcast/
 coverage/
 test-results/
 playwright-report/

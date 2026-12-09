@@ -1,6 +1,3 @@
-import { mkdtempSync, rmSync } from "node:fs";
-import { tmpdir } from "node:os";
-import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
   decodeFunctionData, encodeFunctionResult, getAddress, isAddressEqual, keccak256, numberToHex,
@@ -8,20 +5,18 @@ import {
   type Hex, type TransactionSerializedEIP1559,
 } from "viem";
 import { generatePrivateKey, privateKeyToAccount } from "viem/accounts";
+import { GET as cronGet } from "../src/app/api/cron/indexer/route";
 import { registryAbi, onboardingAbi, sponsorAbi } from "../src/lib/contracts";
 import { decodeSignedSponsoredTransaction, parseNativeFields, signSponsoredTransaction } from "../src/lib/native";
 import { ATLANTIC_CHAIN_ID } from "../src/lib/network";
 import { parseVoucherData, voucherTypedData } from "../src/lib/voucher";
 import { runtime, type Runtime } from "../src/server/chain";
 import { deployment, settings } from "../src/server/config";
-import { openDatabase } from "../src/server/db";
-import { activationStatus, advanceEnrollments, enroll, submitSweep } from "../src/server/enrollment";
-import { transactionRecord } from "../src/server/indexer";
+import { closeDatabase } from "../src/server/db";
+import { activationStatus, enroll, submitSweep } from "../src/server/enrollment";
+import { runSync, transactionRecord } from "../src/server/indexer";
 import { broadcast, prepare, walletStatus } from "../src/server/sponsorship";
-
-vi.mock("../src/server/indexer", async (original) => ({
-  ...await original<typeof import("../src/server/indexer")>(), scheduleSync: vi.fn(),
-}));
+import { openTestDatabase } from "./mongo-test";
 
 const sponsor = getAddress("0x0000000000000000000000000000000000000061");
 const onboarding = getAddress("0x0000000000000000000000000000000000000062");
@@ -46,7 +41,11 @@ class Fixture {
   accounts = new Map<Address, Account>();
   receipts = new Map<Hex, object>();
   code = new Map<Address, Hex>();
+  unavailableQuotas = new Set<Address>();
   submitted: Hex[] = [];
+  demoBudget = parseEther("1");
+  demoAllocated = 0n;
+  pauseAfterAllocation?: (observed: Hex) => Promise<Hex>;
   fee = price;
   feeCap = price;
   locked = parseEther("25");
@@ -95,10 +94,13 @@ class Fixture {
     const abi: Abi = isAddressEqual(to, sponsor) ? sponsorAbi : isAddressEqual(to, onboarding) ? onboardingAbi : registryAbi;
     const { functionName, args } = decodeFunctionData({ abi, data });
     const address = args?.[0] as Address | undefined;
+    if (functionName === "quotas" && address && this.unavailableQuotas.has(getAddress(address))) {
+      throw new Error("Could not read the wallet quota");
+    }
     const account = address && /^0x[0-9a-f]{40}$/i.test(address) ? this.account(address) : undefined;
     const result: Record<string, unknown> = {
       enroller: operator.address, issuer: issuer.address, owner: operator.address, nativeCaller: zeroAddress, paused: this.paused,
-      demoBudgetWei: parseEther("1"), demoAllocatedWei: 0n, demoWalletBudgetWei: 10n ** 15n,
+      demoBudgetWei: this.demoBudget, demoAllocatedWei: this.demoAllocated, demoWalletBudgetWei: 10n ** 15n,
       quotas: [account?.limit ?? 0, account?.used ?? 0, 10n ** 15n, 10n ** 15n, true],
       registered: account?.registered ?? false, hasBadge: account?.badge ?? false,
       lockedBalanceOf: this.locked, maxGasPriceOf: this.feeCap, withdrawalOf: [0n, 0n],
@@ -120,10 +122,16 @@ class Fixture {
       case "eth_getTransactionCount": return numberToHex(this.account(arg).nonce);
       case "eth_getTransactionReceipt": return this.receipts.get(arg) ?? null;
       case "eth_getTransactionByHash": return this.receipts.get(arg) ?? null;
+      case "eth_getLogs": return [];
       case "eth_sendRawTransaction": return this.transfer(arg);
       case "eth_call": {
         const { to, data } = req.params?.[0] as { to: Address; data: Hex };
-        return this.contract(to, data);
+        const result = this.contract(to, data);
+        if (isAddressEqual(to, sponsor) &&
+            decodeFunctionData({ abi: sponsorAbi, data }).functionName === "demoAllocatedWei" && this.pauseAfterAllocation) {
+          return this.pauseAfterAllocation(result);
+        }
+        return result;
       }
       default: throw new Error(`Unexpected fixture RPC method ${req.method}`);
     }
@@ -145,20 +153,18 @@ class Fixture {
 
 let fixture: Fixture;
 let chain: Runtime;
-let directory: string;
-let path: string;
-let db: ReturnType<typeof openDatabase>;
+let db: Awaited<ReturnType<typeof openTestDatabase>>;
 let testNumber = 0;
 
-beforeEach(() => {
+beforeEach(async () => {
   fixture = new Fixture();
   fixture.account(operator.address).balance = parseEther("1");
-  directory = mkdtempSync(join(tmpdir(), "welcome-backend-"));
-  path = join(directory, "welcome.sqlite");
-  db = openDatabase(path);
+  db = await openTestDatabase();
   const environment = {
     ATLANTIC_RPC_URL: `http://atlantic-fixture.invalid/${++testNumber}`,
-    WELCOME_DB_PATH: path,
+    VERCEL: "",
+    MONGODB_URI: process.env.TEST_MONGODB_URI,
+    MONGODB_DB: db.name,
     WELCOME_SPONSOR_ADDRESS: sponsor,
     WELCOME_ONBOARDING_ADDRESS: onboarding,
     WELCOME_REGISTRY_ADDRESS: registry,
@@ -175,15 +181,20 @@ beforeEach(() => {
   chain = runtime(deployment(settings())!);
 });
 
-afterEach(() => {
-  db.close();
-  rmSync(directory, { recursive: true, force: true });
+afterEach(async () => {
+  await db.close();
   vi.unstubAllGlobals();
   vi.unstubAllEnvs();
 });
 
 function approve(account: typeof a = a) {
   Object.assign(fixture.account(account.address), { active: true, limit: 2 });
+}
+
+function deferred() {
+  let resolve!: () => void;
+  const promise = new Promise<void>((done) => { resolve = done; });
+  return { promise, resolve };
 }
 
 describe("configured native sponsorship (fixture RPC)", () => {
@@ -209,7 +220,52 @@ describe("configured native sponsorship (fixture RPC)", () => {
     expect(await broadcast(db, chain, a.address, raw)).toEqual({ hash });
     expect(await broadcast(db, chain, a.address, raw)).toEqual({ hash });
     expect(fixture.submitted).toEqual([raw]);
-    expect(transactionRecord(db, chain, hash)).toMatchObject({ action: "register", status: "pending", payer: "unresolved", blockNumber: null });
+    expect(await transactionRecord(db, chain, hash)).toMatchObject({ action: "register", status: "pending", payer: "unresolved", blockNumber: null });
+  });
+
+  it("reserves a wallet nonce once across clients and accepts a repeat of the submitted hash", async () => {
+    approve();
+    const first = await prepare(db, chain, a.address, "register");
+    const realTime = Date.now();
+    const time = vi.spyOn(Date, "now").mockReturnValue(realTime + 2_000);
+    let second;
+    try {
+      second = await prepare(db, chain, a.address, "register");
+    } finally {
+      time.mockRestore();
+    }
+    const [raw, competingRaw] = await Promise.all([
+      signSponsoredTransaction(parseNativeFields(first.transaction), a),
+      signSponsoredTransaction(parseNativeFields(second.transaction), a),
+    ]);
+    expect(raw).not.toBe(competingRaw);
+    const other = await openTestDatabase(db.name);
+    try {
+      const results = await Promise.allSettled([broadcast(db, chain, a.address, raw), broadcast(other, chain, a.address, competingRaw)]);
+      expect(results.filter(({ status }) => status === "fulfilled")).toHaveLength(1);
+      expect(results).toContainEqual({ status: "rejected", reason: expect.objectContaining({ code: "transaction_in_progress" }) });
+      expect(fixture.submitted).toHaveLength(1);
+      const accepted = fixture.submitted[0];
+      expect(await broadcast(other, chain, a.address, accepted)).toEqual({ hash: keccak256(accepted) });
+      expect(fixture.submitted).toEqual([accepted]);
+    } finally {
+      await other.close();
+    }
+  });
+
+  it("accepts concurrent repeats of the same signed transaction across database clients", async () => {
+    approve();
+    const quote = await prepare(db, chain, a.address, "register");
+    const raw = await signSponsoredTransaction(parseNativeFields(quote.transaction), a);
+    const hash = keccak256(raw);
+    const other = await openTestDatabase(db.name);
+    try {
+      expect(await Promise.all([broadcast(db, chain, a.address, raw), broadcast(other, chain, a.address, raw)]))
+        .toEqual([{ hash }, { hash }]);
+      expect(fixture.submitted).toEqual([raw]);
+    } finally {
+      await other.close();
+    }
   });
 
   it("requires Atlantic's proof field and the verified vault cap before issuing any quote", async () => {
@@ -245,7 +301,7 @@ describe("configured native sponsorship (fixture RPC)", () => {
     await expect(broadcast(db, chain, a.address, raw)).rejects.toMatchObject({ code: "rpc_rejected" });
     await expect(broadcast(db, chain, a.address, raw)).rejects.toMatchObject({ code: "rpc_rejected" });
     expect(fixture.submitted).toEqual([raw]);
-    expect(transactionRecord(db, chain, keccak256(raw))).toMatchObject({ action: "claimBadge", status: "rejected", blockNumber: null });
+    expect(await transactionRecord(db, chain, keccak256(raw))).toMatchObject({ action: "claimBadge", status: "rejected", blockNumber: null });
     fixture.account(a.address).used = 2;
     expect(await walletStatus(db, chain, a.address)).toMatchObject({ remaining: 0, eligibility: "exhausted" });
     expect(await walletStatus(db, chain, b.address)).toMatchObject({ eligibility: "activation-required" });
@@ -258,19 +314,100 @@ describe("configured native sponsorship (fixture RPC)", () => {
 });
 
 describe("configured activation (fixture RPC)", () => {
-  it("recovers the same operator transaction after reopening SQLite and enrolls only after a zero-balance sweep", async () => {
+  it("processes an existing enrollment through the authorized cron route", async () => {
+    const key = "indexer-fixture-token";
+    vi.stubEnv("CRON_SECRET", key);
+    await enroll(db, chain, a.address, firstInvite);
+    try {
+      const response = await cronGet(new Request("http://localhost/api/cron/indexer", {
+        headers: { authorization: `Bearer ${key}` },
+      }));
+      expect(response.status).toBe(200);
+      expect(await response.json()).toEqual({ status: "complete" });
+      expect(fixture.account(a.address)).toMatchObject({ active: true, balance: grant, limit: 0 });
+      expect(await activationStatus(db, chain, a.address)).toMatchObject({ phase: "sweep" });
+    } finally {
+      await closeDatabase();
+    }
+  });
+
+  it("keeps an enrolled slot reserved against a concurrent request with an older allocation observation", async () => {
+    fixture.demoBudget = 10n ** 15n;
+    fixture.account(a.address).active = true;
+    await enroll(db, chain, a.address, firstInvite);
+    const other = await openTestDatabase(db.name);
+    const observed = deferred();
+    const resume = deferred();
+    fixture.pauseAfterAllocation = async (value) => {
+      observed.resolve();
+      await resume.promise;
+      return value;
+    };
+    const contender = enroll(other, chain, b.address, secondInvite);
+    try {
+      await observed.promise;
+      await runSync(db, chain.config);
+      await runSync(db, chain.config);
+      fixture.demoAllocated = fixture.demoBudget;
+      expect(await activationStatus(db, chain, a.address)).toMatchObject({ phase: "complete" });
+      resume.resolve();
+      await expect(contender).rejects.toMatchObject({ code: "demo_capacity" });
+    } finally {
+      resume.resolve();
+      await contender.catch(() => {});
+      await other.close();
+    }
+  });
+
+  it("reserves the last enrollment slot once across database clients", async () => {
+    fixture.demoBudget = 10n ** 15n;
+    fixture.account(a.address).active = true;
+    fixture.account(b.address).active = true;
+    const other = await openTestDatabase(db.name);
+    try {
+      const results = await Promise.allSettled([
+        enroll(db, chain, a.address, firstInvite),
+        enroll(other, chain, b.address, secondInvite),
+      ]);
+      expect(results).toContainEqual({ status: "fulfilled", value: { phase: "enrolling" } });
+      expect(results).toContainEqual({ status: "rejected", reason: expect.objectContaining({ code: "demo_capacity" }) });
+    } finally {
+      await other.close();
+    }
+  });
+
+  it("retries a wallet with an unavailable quota while progressing later enrollments", async () => {
+    fixture.account(a.address).active = true;
+    fixture.account(b.address).active = true;
+    await enroll(db, chain, a.address, firstInvite);
+    await enroll(db, chain, b.address, secondInvite);
+    fixture.unavailableQuotas.add(a.address);
+
+    expect(await runSync(db, chain.config)).toBe("retry");
+    expect(fixture.account(b.address).limit).toBe(2);
+    expect(await runSync(db, chain.config)).toBe("retry");
+    expect(await activationStatus(db, chain, b.address)).toMatchObject({ phase: "complete" });
+    expect(await activationStatus(db, chain, a.address)).toMatchObject({ phase: "enrolling" });
+
+    fixture.unavailableQuotas.delete(a.address);
+    await runSync(db, chain.config);
+    await runSync(db, chain.config);
+    expect(await activationStatus(db, chain, a.address)).toMatchObject({ phase: "complete" });
+  });
+
+  it("recovers the same operator transaction after a database reconnect and enrolls only after a zero-balance sweep", async () => {
     expect(await enroll(db, chain, a.address, firstInvite)).toEqual({ phase: "funding" });
     await expect(enroll(db, chain, a.address, firstInvite)).resolves.toMatchObject({ phase: "enrolling" });
     await expect(enroll(db, chain, b.address, firstInvite)).rejects.toMatchObject({ code: "invite_used" });
     fixture.send = "uncertain";
-    await advanceEnrollments(db, chain, block);
+    await runSync(db, chain.config);
     const [fundingRaw] = fixture.submitted;
     const fundingHash = keccak256(fundingRaw);
     expect(await activationStatus(db, chain, a.address)).toEqual({ phase: "funding", fundingHash, enrollmentHash: undefined });
-    db.close();
-    db = openDatabase(path);
+    await db.close();
+    db = await openTestDatabase(db.name);
     fixture.send = "accept";
-    await advanceEnrollments(db, chain, block);
+    await runSync(db, chain.config);
     expect(fixture.submitted).toEqual([fundingRaw, fundingRaw]);
     expect(fixture.account(a.address)).toMatchObject({ active: true, balance: grant, nonce: 0, limit: 0 });
     const activation = await activationStatus(db, chain, a.address);
@@ -291,10 +428,10 @@ describe("configured activation (fixture RPC)", () => {
     expect(await submitSweep(db, chain, a.address, staleRaw)).toEqual({ hash: sweepHash });
     expect(await submitSweep(db, chain, a.address, staleRaw)).toEqual({ hash: sweepHash });
     expect(await activationStatus(db, chain, a.address)).toMatchObject({ phase: "confirming", sweepHash });
-    await advanceEnrollments(db, chain, block);
+    await runSync(db, chain.config);
     expect(fixture.account(a.address)).toMatchObject({ active: true, balance: 0n, nonce: 1, limit: 0 });
-    await advanceEnrollments(db, chain, block);
-    await advanceEnrollments(db, chain, block);
+    await runSync(db, chain.config);
+    await runSync(db, chain.config);
     expect(await activationStatus(db, chain, a.address)).toMatchObject({ phase: "complete", fundingHash, sweepHash });
     expect(fixture.account(a.address)).toMatchObject({ balance: 0n, limit: 2 });
     expect(fixture.submitted.filter((raw) => raw === staleRaw)).toHaveLength(1);
@@ -327,13 +464,13 @@ describe("configured activation (fixture RPC)", () => {
   it("releases an operator nonce after a definite refusal and still enrolls an existing wallet", async () => {
     await enroll(db, chain, a.address, firstInvite);
     fixture.send = "refused";
-    await advanceEnrollments(db, chain, block);
+    await runSync(db, chain.config);
     expect(await activationStatus(db, chain, a.address)).toMatchObject({ phase: "failed" });
     fixture.send = "accept";
     fixture.account(b.address).active = true;
     expect(await enroll(db, chain, b.address, secondInvite)).toEqual({ phase: "enrolling" });
-    await advanceEnrollments(db, chain, block);
-    await advanceEnrollments(db, chain, block);
+    await runSync(db, chain.config);
+    await runSync(db, chain.config);
     expect(await activationStatus(db, chain, b.address)).toMatchObject({ phase: "complete" });
     expect(fixture.account(b.address)).toMatchObject({ balance: 0n, limit: 2 });
     expect(fixture.submitted).toHaveLength(2);

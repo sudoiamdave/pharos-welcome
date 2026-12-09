@@ -113,10 +113,28 @@ export function WalletProvider({ children }: { children: ReactNode }) {
 
   useEffect(() => {
     const request = new AbortController();
-    api<AppConfig>("/api/config", undefined, request.signal)
-      .then(setConfig)
-      .catch(() => { if (!request.signal.aborted) setConfigError("Unable to load the Atlantic deployment."); });
-    return () => request.abort();
+    let retry: number | undefined;
+    let delay = 1_000;
+
+    async function loadConfig() {
+      try {
+        const deployment = await api<AppConfig>("/api/config", undefined, request.signal);
+        if (request.signal.aborted) return;
+        setConfig(deployment);
+        setConfigError(null);
+      } catch {
+        if (request.signal.aborted) return;
+        setConfigError("Unable to load the Atlantic deployment.");
+        retry = window.setTimeout(() => void loadConfig(), delay);
+        delay = Math.min(delay * 2, 15_000);
+      }
+    }
+
+    void loadConfig();
+    return () => {
+      request.abort();
+      window.clearTimeout(retry);
+    };
   }, []);
 
   const connectLocal = useCallback((signer: PrivateKeyAccount) => {

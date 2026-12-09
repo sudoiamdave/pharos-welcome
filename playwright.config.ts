@@ -12,6 +12,6 @@ export default defineConfig({
     command: "npm run dev -- --hostname 127.0.0.1 --port 3100",
     url: baseURL,
     timeout: 120_000,
-    env: { NEXT_TELEMETRY_DISABLED: "1", APP_ORIGIN: baseURL, WELCOME_DB_PATH: ":memory:" },
+    env: { NEXT_TELEMETRY_DISABLED: "1", APP_ORIGIN: baseURL },
   },
 });

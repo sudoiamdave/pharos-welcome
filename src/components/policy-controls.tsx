@@ -16,7 +16,7 @@ export type PolicyChange =
   | { method: "fee"; price: bigint }
   | { method: "fund"; amount: bigint };
 
-type PolicyAction = (action: PolicyChange) => Promise<boolean>;
+type PolicyReviewRequest = (change: PolicyChange, onConfirmed?: () => void) => void;
 const uint64 = (1n << 64n) - 1n;
 const uint256 = (1n << 256n) - 1n;
 
@@ -52,16 +52,16 @@ function PolicyForm({ children, busy, label, parse, onChange }: {
   busy: boolean;
   label: string;
   parse(data: FormData): PolicyChange;
-  onChange: PolicyAction;
+  onChange: PolicyReviewRequest;
 }) {
   const [error, setError] = useState("");
-  async function submit(event: FormEvent<HTMLFormElement>) {
+  function submit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
     setError("");
     const form = event.currentTarget;
     try {
       const change = parse(new FormData(form));
-      if (await onChange(change)) form.reset();
+      onChange(change, () => form.reset());
     } catch (cause) {
       setError(cause instanceof Error ? cause.message : "Check the form and try again.");
     }
@@ -84,7 +84,7 @@ function decimalInput(name: string, decimals = true) {
 export function PolicyControls({ data, busy, onChange, onboardingAddress }: {
   data: AdminData;
   busy: boolean;
-  onChange: PolicyAction;
+  onChange: PolicyReviewRequest;
   onboardingAddress?: Address | null;
 }) {
   return (
@@ -94,7 +94,7 @@ export function PolicyControls({ data, busy, onChange, onboardingAddress }: {
           <h2 id="policy-title">Sponsorship policies</h2>
           <p className="muted">Policy updates are signed by the sponsor owner on Atlantic.</p>
         </div>
-        <button className="button button-secondary button-small" disabled={busy} type="button" onClick={() => void onChange({ method: "pause", paused: !data.paused })}>
+        <button className="button button-secondary button-small" disabled={busy} type="button" onClick={() => onChange({ method: "pause", paused: !data.paused })}>
           {data.paused ? <Play size={15} aria-hidden="true" /> : <Pause size={15} aria-hidden="true" />} {data.paused ? "Resume sponsor" : "Pause sponsor"}
         </button>
       </div>

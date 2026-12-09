@@ -1,6 +1,5 @@
-import type { DatabaseSync } from "node:sqlite";
 import { getAddress, isAddress, isHex, type Address, type Hex } from "viem";
-import { inTransaction } from "./db";
+import { isDuplicateKey, type Database } from "./db";
 
 export class ApiError extends Error {
   constructor(readonly status: number, readonly code: string, message: string) {
@@ -72,13 +71,19 @@ export async function input(request: Request): Promise<Record<string, unknown>> 
   throw new ApiError(400, "invalid_json", "Send a valid JSON object.");
 }
 
-export function limitRequests(db: DatabaseSync, scope: string, subject: string, limit: number): void {
+export async function limitRequests(db: Database, scope: string, subject: string, limit: number) {
   const window = Math.floor(Date.now() / 60_000);
-  inTransaction(db, () => {
-    db.prepare("DELETE FROM requests WHERE window < ?").run(window - 1);
-    const old = db.prepare("SELECT count FROM requests WHERE scope=? AND subject=? AND window=?").get(scope, subject, window);
-    if (Number(old?.count ?? 0) >= limit) throw new ApiError(429, "rate_limited", "Too many requests. Wait a minute and try again.");
-    db.prepare(`INSERT INTO requests VALUES (?, ?, ?, 1)
-      ON CONFLICT (scope, subject, window) DO UPDATE SET count=count+1`).run(scope, subject, window);
-  });
+  const requests = db.collection<{ scope: string; subject: string; window: number; count: number; expiry: Date }>("requests");
+  const available = { scope, subject, window, count: { $lt: limit } };
+  const increment = { $inc: { count: 1 } };
+  try {
+    await requests.updateOne(available, {
+      ...increment, $setOnInsert: { expiry: new Date((window + 2) * 60_000) },
+    }, { upsert: true });
+  } catch (error) {
+    if (!isDuplicateKey(error)) throw error;
+    // A concurrent first request may have inserted this window before our upsert.
+    const updated = await requests.updateOne(available, increment);
+    if (!updated.matchedCount) throw new ApiError(429, "rate_limited", "Too many requests. Wait a minute and try again.");
+  }
 }

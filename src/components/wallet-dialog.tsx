@@ -134,7 +134,7 @@ export function WalletDialog({ open, onClose }: { open: boolean; onClose(): void
     }
   }
 
-  const title = mode === "create" ? "Create a testnet wallet" : mode === "keyfile" ? "Connect encrypted keyfile" : "Connect your wallet";
+  const title = mode === "create" ? "Create test wallet" : mode === "keyfile" ? "Use saved test wallet" : "Connect your wallet";
   return (
     <dialog ref={dialog} className="wallet-dialog" aria-labelledby="wallet-dialog-title" onCancel={(event) => { event.preventDefault(); close(); }}>
       <div className="dialog-head">
@@ -150,21 +150,21 @@ export function WalletDialog({ open, onClose }: { open: boolean; onClose(): void
       <h2 id="wallet-dialog-title">{title}</h2>
       {mode === "menu" ? (
         <>
-          <p className="muted">Use a dedicated Atlantic keyfile to sign sponsored actions from this browser.</p>
+          <p className="muted">Choose a dedicated Atlantic test wallet to sign sponsored actions.</p>
           <div className="wallet-options">
             <button type="button" onClick={() => choose("create")} disabled={busy}>
               <span className="action-icon"><Plus size={19} aria-hidden="true" /></span>
-              <span><strong>Create testnet wallet</strong><small>Generate an address and save the encrypted backup.</small></span>
+              <span><strong>Create test wallet</strong><small>Generate an address and download an encrypted backup.</small></span>
               <ArrowUpRight size={16} aria-hidden="true" />
             </button>
             <button type="button" onClick={() => choose("keyfile")} disabled={busy}>
               <span className="action-icon"><FileKey2 size={19} aria-hidden="true" /></span>
-              <span><strong>Connect encrypted keyfile</strong><small>Open your existing Atlantic test wallet.</small></span>
+              <span><strong>Use saved test wallet</strong><small>Open an encrypted keyfile with its password.</small></span>
               <ArrowUpRight size={16} aria-hidden="true" />
             </button>
             <button type="button" onClick={viewBrowser} disabled={busy}>
               <span className="action-icon"><WalletCards size={19} aria-hidden="true" /></span>
-              <span><strong>View browser wallet</strong><small>Check an extension wallet’s Atlantic balance and activity.</small></span>
+              <span><strong>View a browser wallet</strong><small>Check a wallet extension’s balance and activity in view-only mode.</small></span>
               <ArrowUpRight size={16} aria-hidden="true" />
             </button>
           </div>
@@ -172,12 +172,12 @@ export function WalletDialog({ open, onClose }: { open: boolean; onClose(): void
       ) : (
         <form className="dialog-form" onSubmit={submit}>
           <p className="muted">{mode === "create"
-            ? "Save your encrypted keyfile and password to reconnect later."
+            ? "Your wallet stays connected until you disconnect or reload. Keep the encrypted keyfile and its password to reconnect."
             : "Choose a dedicated testnet keyfile. It opens locally in this browser."}</p>
           {mode === "keyfile" && <label>Encrypted JSON keyfile<input type="file" accept=".json,application/json" onChange={chooseFile} required /></label>}
           <label>Keyfile password<input type="password" maxLength={128} minLength={mode === "create" ? 10 : 1} autoComplete={mode === "create" ? "new-password" : "current-password"} value={password} onChange={(event) => setPassword(event.target.value)} required /></label>
           {mode === "create" && <label>Confirm password<input type="password" maxLength={128} minLength={10} autoComplete="new-password" value={repeat} onChange={(event) => setRepeat(event.target.value)} required /></label>}
-          <button className="button button-primary" type="submit" disabled={busy}>{busy ? "Opening wallet…" : mode === "create" ? "Create and download keyfile" : "Connect testnet wallet"}</button>
+          <button className="button button-primary" type="submit" disabled={busy}>{busy ? "Opening wallet…" : mode === "create" ? "Create wallet and download backup" : "Connect testnet wallet"}</button>
         </form>
       )}
       {error && <p className="form-error" role="alert">{error}</p>}

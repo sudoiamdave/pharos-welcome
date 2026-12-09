@@ -13,12 +13,13 @@ class RpcFailure extends Error {
   }
 }
 
-function remote(url: string) {
+function remote(url: string, deadline?: AbortSignal) {
   return async function request<T>(method: string, params: unknown[] = []): Promise<T> {
+    const timeout = AbortSignal.timeout(12_000);
     const response = await fetch(url, {
       method: "POST", headers: { "Content-Type": "application/json" }, cache: "no-store",
       body: JSON.stringify({ jsonrpc: "2.0", id: 1, method, params }),
-      signal: AbortSignal.timeout(12_000),
+      signal: deadline ? AbortSignal.any([timeout, deadline]) : timeout,
     });
     if (!response.ok) throw new Error("Atlantic RPC transport unavailable");
     const reply = await response.json() as { result?: T; error?: { code?: number; message?: string } };
@@ -28,9 +29,11 @@ function remote(url: string) {
   };
 }
 
-export function runtime(config: Deployment) {
-  const client = createPublicClient({ chain: atlantic, transport: http(config.rpcUrl, { retryCount: 0, timeout: 12_000 }) });
-  const request = remote(config.rpcUrl);
+export function runtime(config: Deployment, signal?: AbortSignal) {
+  const client = createPublicClient({
+    chain: atlantic, transport: http(config.rpcUrl, { retryCount: 0, timeout: 12_000, fetchOptions: { signal } }),
+  });
+  const request = remote(config.rpcUrl, signal);
   return { config, client, request };
 }
 

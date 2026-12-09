@@ -8,20 +8,23 @@ import type { AdminData } from "../lib/model";
 import { atlantic, ATLANTIC_CHAIN_ID, ATLANTIC_EXPLORER } from "../lib/network";
 import { ActivityTable, TransactionLink } from "./activity";
 import { PolicyControls, type PolicyChange } from "./policy-controls";
+import { PolicyReview } from "./policy-review";
+import { ReceiptDrawer } from "./receipt-drawer";
 import { ApiError, api, getBrowserAccount, injectedProvider, messageFor, phrs, shortAddress, signIn, switchAtlantic, useWallet } from "./wallet-provider";
 
 type BrowserAccount = { address: Address; chainId: number };
 type WriteFeedback = { hash: Hex; state: "pending" | "confirmed" | "failed" };
+type Review = { change: PolicyChange; onConfirmed?: () => void };
 
-function Analytics({ data, explorer }: { data: AdminData; explorer: string }) {
+function Analytics({ data, explorer, onInspect }: { data: AdminData; explorer: string; onInspect(hash: Hex): void }) {
   const peak = data.spending.reduce((max, point) => BigInt(point.spendWei) > max ? BigInt(point.spendWei) : max, 0n);
   return (
     <>
       <dl className="admin-metrics">
         <div><dt>Approved sponsored calls</dt><dd>{data.approvedCount.toLocaleString()}</dd></div>
         <div><dt>Verified sponsor spend</dt><dd>{phrs(data.verifiedSpendWei, 12)} <span>PHRS</span></dd></div>
-        <div><dt>Locked vault balance</dt><dd>{phrs(data.lockedWei)} <span>PHRS</span></dd></div>
         <div><dt>Onboarded wallets</dt><dd>{data.onboardedWallets.toLocaleString()}</dd></div>
+        <div><dt>Awaiting fee attribution</dt><dd>{data.unresolvedCount.toLocaleString()}</dd></div>
       </dl>
       <div className="admin-analytics-grid">
         <section className="panel spending-panel" aria-labelledby="spending-title">
@@ -67,7 +70,7 @@ function Analytics({ data, explorer }: { data: AdminData; explorer: string }) {
       </section>
       <section className="panel history-panel" aria-labelledby="admin-activity">
         <div className="history-head"><div><h2 id="admin-activity">Sponsor activity</h2><p>Inspect receipts and fee attribution.</p></div></div>
-        <ActivityTable history={data.history} explorer={explorer} includeWallet />
+        <ActivityTable history={data.history} explorer={explorer} includeWallet onInspect={onInspect} />
       </section>
     </>
   );
@@ -80,12 +83,15 @@ export function AdminConsole() {
   const [busy, setBusy] = useState<string>();
   const [error, setError] = useState<string>();
   const [write, setWrite] = useState<WriteFeedback>();
+  const [review, setReview] = useState<Review>();
+  const [receiptHash, setReceiptHash] = useState<Hex>();
   const generation = useRef(0);
   const working = useRef(false);
   const requestedSwitch = useRef(false);
   const explorer = config?.explorerUrl ?? ATLANTIC_EXPLORER;
   const wrongNetwork = !!browser && browser.chainId !== ATLANTIC_CHAIN_ID;
   const connected = !!browser;
+  const receipt = data?.history.find((record) => record.hash === receiptHash);
 
   const verify = async (switchNetwork = false) => {
     if (!config?.configured || working.current) return;
@@ -133,7 +139,11 @@ export function AdminConsole() {
       if (generation.current === current && isAddressEqual(dashboard.owner, account.address)) setData(dashboard);
     } catch (cause) {
       if (generation.current === current) {
-        if (cause instanceof ApiError && [401, 403].includes(cause.status)) setData(undefined);
+        if (cause instanceof ApiError && [401, 403].includes(cause.status)) {
+          setData(undefined);
+          setReview(undefined);
+          setReceiptHash(undefined);
+        }
         setError(messageFor(cause));
       }
     }
@@ -148,6 +158,8 @@ export function AdminConsole() {
       setBusy(undefined);
       setData(undefined);
       setWrite(undefined);
+      setReview(undefined);
+      setReceiptHash(undefined);
       setBrowser(undefined);
       setError("The wallet changed. Connect the sponsor owner to continue.");
     };
@@ -215,6 +227,13 @@ export function AdminConsole() {
     }
   }
 
+  function confirmReview() {
+    if (!review) return;
+    const { change, onConfirmed } = review;
+    setReview(undefined);
+    void apply(change).then((succeeded) => { if (succeeded) onConfirmed?.(); });
+  }
+
   return (
     <div className="admin-page">
       <header className="admin-heading">
@@ -242,16 +261,21 @@ export function AdminConsole() {
           <div className="admin-ledger">
             <span className={`eligibility-pill ${data.paused ? "" : "eligible"}`}><span aria-hidden="true" />{data.paused ? "Paused" : "Policy enabled"}</span>
             <a className="transaction-link" href={`${explorer.replace(/\/$/, "")}/address/${data.sponsor}`} target="_blank" rel="noreferrer">Sponsor <code>{shortAddress(data.sponsor)}</code><ArrowUpRight size={14} aria-hidden="true" /></a>
-            <span>Finalized block <strong>{data.finalizedBlock}</strong></span>
-            <span>Indexed through <strong>{data.indexedBlock ?? "awaiting sync"}</strong></span>
           </div>
-          <Analytics data={data} explorer={explorer} />
-          <PolicyControls data={data} busy={!!busy} onChange={apply} onboardingAddress={config?.onboarding} />
+          <dl className="admin-metrics sponsor-overview">
+            <div><dt>Locked vault balance</dt><dd>{phrs(data.lockedWei)} <span>PHRS</span></dd></div>
+            <div><dt>Finalized block</dt><dd>{data.finalizedBlock}</dd></div>
+            <div><dt>Indexed through</dt><dd>{data.indexedBlock ?? "Awaiting sync"}</dd></div>
+          </dl>
+          <PolicyControls data={data} busy={!!busy} onChange={(change, onConfirmed) => setReview({ change, onConfirmed })} onboardingAddress={config?.onboarding} />
+          <Analytics data={data} explorer={explorer} onInspect={setReceiptHash} />
           {(busy || write || error) && <div className="admin-feedback" aria-live="polite">
             {busy && <p><RefreshCw className="spinner" size={15} aria-hidden="true" /> {busy}</p>}
             {write && <p>Policy transaction {write.state} <TransactionLink hash={write.hash} explorer={explorer} /></p>}
             {error && <p className="form-error">{error}</p>}
           </div>}
+          {review && config && <PolicyReview change={review.change} data={data} rpcUrl={config.rpcUrl} onClose={() => setReview(undefined)} onConfirm={confirmReview} />}
+          {receipt && <ReceiptDrawer key={receipt.hash} record={receipt} explorer={explorer} onClose={() => setReceiptHash(undefined)} />}
         </>
       )}
     </div>

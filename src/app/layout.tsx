@@ -2,6 +2,7 @@ import type { Metadata } from "next";
 import type { ReactNode } from "react";
 import "@fontsource-variable/instrument-sans";
 import "@fontsource/ibm-plex-mono/400.css";
+import "@fontsource/barlow-condensed/latin-600.css";
 import "./globals.css";
 import { AppShell } from "../components/app-shell";
 import { WalletProvider } from "../components/wallet-provider";

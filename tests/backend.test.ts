@@ -1,14 +1,30 @@
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { MongoMemoryServer } from "mongodb-memory-server-core";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { generatePrivateKey, privateKeyToAccount } from "viem/accounts";
-import { openDatabase } from "../src/server/db";
-import { createChallenge, sessionAddress, startSession } from "../src/server/session";
+import { limitRequests } from "../src/server/http";
+import { createChallenge, hashText, sessionAddress, startSession } from "../src/server/session";
 import { buildSweep, verifySweep } from "../src/server/activation-quote";
+import { openDatabase } from "../src/server/db";
 import { classifyReceipt, reconcilesSponsor, type ReceiptObservation } from "../src/server/settlement";
 import { vaultSupportsSponsorship } from "../src/server/sponsorship";
+import { openTestDatabase } from "./mongo-test";
 
 const origin = "http://localhost:3000";
 const user = privateKeyToAccount(generatePrivateKey());
 const operator = privateKeyToAccount(generatePrivateKey());
+
+it("rejects standalone MongoDB before reporting storage ready", async () => {
+  const standalone = await MongoMemoryServer.create({
+    binary: { version: "8.0.12" },
+    instance: { ip: "127.0.0.1" },
+  });
+  try {
+    await expect(openDatabase(standalone.getUri()).then((db) => db.close()))
+      .rejects.toThrow("MongoDB requires a replica set or sharded cluster");
+  } finally {
+    await standalone.stop();
+  }
+}, 20_000);
 
 it("requires the verified minimum at the verified fee cap for an available vault", () => {
   const vault = { locked: 22n, maxPrice: 1n, pending: 0n, minimum: 20n, verifiedFeeCap: 1n };
@@ -20,32 +36,107 @@ it("requires the verified minimum at the verified fee cap for an available vault
 });
 
 describe("wallet sessions", () => {
-  let db: ReturnType<typeof openDatabase>;
-  beforeEach(() => { db = openDatabase(":memory:"); });
+  let db: Awaited<ReturnType<typeof openTestDatabase>>;
+  beforeEach(async () => { db = await openTestDatabase(); });
   afterEach(() => db.close());
 
   it("uses a signature for this challenge and consumes that challenge once", async () => {
-    const { message } = createChallenge(db, user.address, origin, 1_000);
+    const now = Date.now();
+    const { message } = await createChallenge(db, user.address, origin, now);
     const signature = await user.signMessage({ message });
-    const token = await startSession(db, user.address, message, signature, origin, 1_001);
-    expect(sessionAddress(db, token, 1_002)).toBe(user.address);
-    await expect(startSession(db, user.address, message, signature, origin, 1_003)).rejects.toThrow("expired or already used");
-    expect(sessionAddress(db, token, 2_000_000)).toBeNull();
+    const token = await startSession(db, user.address, message, signature, origin, now + 1);
+    expect(await sessionAddress(db, token, now + 2)).toBe(user.address);
+    await expect(startSession(db, user.address, message, signature, origin, now + 3)).rejects.toThrow("expired or already used");
+    expect(await sessionAddress(db, token, now + 2_000_000)).toBeNull();
   });
 
   it("binds the challenge to wallet, origin and expiration", async () => {
-    const { message } = createChallenge(db, user.address, origin, 1_000);
+    const now = Date.now();
+    const { message } = await createChallenge(db, user.address, origin, now);
     const signature = await user.signMessage({ message });
-    await expect(startSession(db, operator.address, message, signature, origin, 1_001)).rejects.toThrow();
-    await expect(startSession(db, user.address, message, signature, "https://other.example", 1_001)).rejects.toThrow();
+    await expect(startSession(db, operator.address, message, signature, origin, now + 1)).rejects.toThrow();
+    await expect(startSession(db, user.address, message, signature, "https://other.example", now + 1)).rejects.toThrow();
     const wrongSignature = await operator.signMessage({ message });
-    await expect(startSession(db, user.address, message, wrongSignature, origin, 1_001)).rejects.toThrow();
-    await expect(startSession(db, user.address, message, signature, origin, 1_000_000)).rejects.toThrow();
+    await expect(startSession(db, user.address, message, wrongSignature, origin, now + 1)).rejects.toThrow();
+    await expect(startSession(db, user.address, message, signature, origin, now + 300_000)).rejects.toThrow();
   });
 
-  it("bounds how many unused challenges one wallet can create", () => {
-    for (let n = 0; n < 5; n++) createChallenge(db, user.address, origin, 1_000);
-    expect(() => createChallenge(db, user.address, origin, 1_000)).toThrow("Too many");
+  it("allows only one session to redeem a challenge across concurrent clients", async () => {
+    const now = Date.now();
+    const { message } = await createChallenge(db, user.address, origin, now);
+    const signature = await user.signMessage({ message });
+    const other = await openTestDatabase(db.name);
+    try {
+      const results = await Promise.allSettled([db, other].map((client) =>
+        startSession(client, user.address, message, signature, origin, now + 1),
+      ));
+      const accepted = results.filter((result) => result.status === "fulfilled");
+      expect(accepted).toHaveLength(1);
+      expect(results).toContainEqual({ status: "rejected", reason: expect.objectContaining({ code: "challenge_expired" }) });
+      expect(await sessionAddress(other, accepted[0].value, now + 2)).toBe(user.address);
+    } finally {
+      await other.close();
+    }
+  });
+
+  it("holds the challenge cap across concurrent clients and frees expired capacity", async () => {
+    const now = Date.now();
+    const other = await openTestDatabase(db.name);
+    try {
+      const results = await Promise.allSettled([db, other, db, other, db, other].map((client) =>
+        createChallenge(client, user.address, origin, now),
+      ));
+      expect(results.filter((result) => result.status === "fulfilled")).toHaveLength(5);
+      expect(results).toContainEqual({ status: "rejected", reason: expect.objectContaining({ code: "challenge_limit" }) });
+      await expect(createChallenge(db, user.address, origin, now + 300_000)).resolves.toMatchObject({ expiresAt: now + 600_000 });
+    } finally {
+      await other.close();
+    }
+  });
+
+  it("holds the total challenge cap across different wallets", async () => {
+    const now = Date.now();
+    await db.collection("challenges").insertMany(Array.from({ length: 999 }, (_, index) => ({
+      digest: hashText(`challenge ${index}`),
+      wallet: `0x${String(Math.floor(index / 5) + 1).padStart(40, "0")}`,
+      origin,
+      expiry: new Date(now + 300_000),
+    })));
+    const other = await openTestDatabase(db.name);
+    const newWallet = privateKeyToAccount(generatePrivateKey()).address;
+    try {
+      const results = await Promise.allSettled([
+        createChallenge(db, user.address, origin, now),
+        createChallenge(other, newWallet, origin, now),
+      ]);
+      expect(results.filter((result) => result.status === "fulfilled")).toHaveLength(1);
+      expect(results).toContainEqual({ status: "rejected", reason: expect.objectContaining({ code: "challenge_limit" }) });
+    } finally {
+      await other.close();
+    }
+  });
+});
+
+describe("request limits", () => {
+  it("enforces a shared rate cap on simultaneous requests in a minute", async () => {
+    const db = await openTestDatabase();
+    const other = await openTestDatabase(db.name);
+    const now = Date.now();
+    const clock = vi.spyOn(Date, "now").mockReturnValue(now);
+    try {
+      const results = await Promise.allSettled([db, other, db, other, db, other].map((client) =>
+        limitRequests(client, "challenge", "all", 3),
+      ));
+      expect(results.filter((result) => result.status === "fulfilled")).toHaveLength(3);
+      expect(results.filter((result) => result.status === "rejected")).toEqual(Array.from({ length: 3 }, () => ({
+        status: "rejected", reason: expect.objectContaining({ code: "rate_limited" }),
+      })));
+      clock.mockReturnValue(now + 60_000);
+      await expect(limitRequests(db, "challenge", "all", 3)).resolves.toBeUndefined();
+    } finally {
+      clock.mockRestore();
+      await Promise.all([db.close(), other.close()]);
+    }
   });
 });
 
