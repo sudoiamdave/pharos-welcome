@@ -1,6 +1,7 @@
-import { join } from "node:path";
+import { mkdirSync, unlinkSync, writeFileSync } from "node:fs";
+import { dirname, join } from "node:path";
 import {
-  decodeEventLog, encodeFunctionData, keccak256, parseEther, toEventSelector, zeroAddress,
+  decodeEventLog, encodeFunctionData, keccak256, padHex, parseEther, toEventSelector, zeroAddress,
   type Address, type Hash, type Hex,
 } from "viem";
 import type { PrivateKeyAccount } from "viem/accounts";
@@ -9,13 +10,15 @@ import { nativeSigningHash, NATIVE_TRANSACTION_TYPE, signSponsoredTransaction, t
 import { ATLANTIC_CHAIN_ID, ATLANTIC_EXPLORER, SPONSOR_REGISTRY } from "../src/lib/network";
 import { issueVoucher, paymentContext } from "../src/lib/voucher";
 import {
-  accountExists, completedDeployment, connectAtlantic, quantity, rawTransaction, receiptFor, requireThat,
+  accountExists, completedDeployment, connectAtlantic, deploymentPath, loadDeployment, quantity, rawTransaction, receiptFor, requireThat,
   run, sameAddress, sanitizedError, signer, submitRaw, writeJson,
   type AtlanticConnection, type CompletedDeployment,
 } from "./atlantic";
 import { reconcileIsolatedFee } from "./atlantic-evidence";
 
 const faucetSponsor = "0x0873e89858d3b08da1b7bd63a8846a12ffdb1356";
+// This Atlantic FaucetSponsor log indexes the sender in its first argument.
+const faucetApprovalTopic = "0x7aeb3a6fc5527c1e9210b99d13a68b8456610b8d2d24aa64cf8ae060a911f372";
 const approvedTopic = toEventSelector("SponsorshipApproved(address,uint64,address,bytes4,uint256,address)");
 const registeredTopic = toEventSelector("Registered(address)");
 const transferGas = 21_000n;
@@ -60,7 +63,8 @@ async function isolateReceipt(
   client: AtlanticConnection["publicClient"], payer: Address, hash: Hash,
   matchedApproval?: { nonce: bigint; target: Address },
 ) {
-  const [receipt, transaction] = await Promise.all([receiptFor(client, hash), rawTransaction(client, hash)]);
+  const receipt = await receiptFor(client, hash);
+  const transaction = await rawTransaction(client, hash);
   const after = BigInt(receipt.blockNumber);
   const before = after - 1n;
   requireThat(BigInt(transaction.value) === 0n && transaction.hash === hash && transaction.blockHash === receipt.blockHash
@@ -73,8 +77,9 @@ async function isolateReceipt(
     client.getLogs({ address: SPONSOR_REGISTRY, fromBlock: after, toBlock: after }),
   ]);
   requireThat(block?.hash === receipt.blockHash, "Evidence requires the canonical block");
-  const approvals = receipt.logs.filter((log) => sameAddress(log.address, payer)
-    && (log.topics[0] === approvedTopic || (matchedApproval === undefined && sameAddress(transaction.payer, faucetSponsor))));
+  const approvals = receipt.logs.filter((log) => sameAddress(log.address, payer) && (sameAddress(payer, faucetSponsor)
+    ? log.topics[0] === faucetApprovalTopic && sameAddress(log.topics[1], padHex(transaction.from, { size: 32 }))
+    : log.topics[0] === approvedTopic));
   const decoded = approvals[0]?.topics[0] === approvedTopic
     ? decodeEventLog({ abi: sponsorAbi, eventName: "SponsorshipApproved", data: approvals[0].data, topics: approvals[0].topics }).args
     : undefined;
@@ -87,6 +92,7 @@ async function isolateReceipt(
   requireThat(!native || (receipt.type as Hex) === NATIVE_TRANSACTION_TYPE,
     "RPC must preserve the native transaction type in the receipt");
   requireThat(!native || sameAddress(transaction.payer, payer), "RPC must expose the type-0x53 transaction payer");
+  requireThat(!native || !receipt.payer || sameAddress(receipt.payer, payer), "Receipt payer differs from the transaction payer");
   const neighbors = block.transactions.filter((item) => {
     requireThat(typeof item !== "string", "RPC must return transactions for historical blocks");
     const other = item as typeof item & { payer?: Address };
@@ -98,6 +104,7 @@ async function isolateReceipt(
   const fee = reconcileIsolatedFee({
     native, approved: approvals.length > 0, gasUsed: BigInt(receipt.gasUsed),
     gasPrice: BigInt(receipt.effectiveGasPrice), senderBefore, senderAfter, vaultBefore, vaultAfter,
+    registryLogCount: registryLogs.length,
   });
   return {
     hash, explorer: explorer(hash), receipt,
@@ -112,16 +119,33 @@ async function isolateReceipt(
   };
 }
 
-async function activateAndSweep(connection: AtlanticConnection, funder: PrivateKeyAccount, wallet: PrivateKeyAccount) {
+async function activationTransfer(client: AtlanticConnection["publicClient"], sender: PrivateKeyAccount,
+  payment: { to: Address; value: bigint; maxFeePerGas: bigint; maxPriorityFeePerGas: bigint },
+  onSubmitting?: (hash: Hash) => void,
+) {
+  const nonce = await client.getTransactionCount({ address: sender.address, blockTag: "pending" });
+  const raw = await sender.signTransaction({ ...payment, chainId: ATLANTIC_CHAIN_ID, nonce, gas: transferGas, type: "eip1559" });
+  return submitRaw(client, raw, onSubmitting);
+}
+
+async function activateAndSweep(connection: AtlanticConnection, funder: PrivateKeyAccount, wallet: PrivateKeyAccount,
+  grant = grantWei, onSubmitting?: (step: "fundingHash" | "sweepHash", hash: Hash) => void,
+) {
   const client = connection.publicClient;
-  const [exists, balance, code] = await Promise.all([
+  const [exists, balance, code, available, price] = await Promise.all([
     accountExists(client, wallet.address),
     client.getBalance({ address: wallet.address }),
     client.getCode({ address: funder.address }),
+    client.getBalance({ address: funder.address, blockTag: "pending" }),
+    latestPrice(client),
   ]);
   requireThat(!exists && balance === 0n, "Fresh activation requires a wallet that does not yet exist on Atlantic");
   requireThat(code == null || code === "0x", "The activation funder must be an EOA");
-  const fundingHash = await connection.wallet(funder).sendTransaction({ to: wallet.address, value: grantWei });
+  const fundingFee = transferGas * price.fee;
+  requireThat(grant > fundingFee && available >= grant + fundingFee, "The funder cannot cover the activation grant and gas");
+  const fundingHash = await activationTransfer(client, funder, {
+    to: wallet.address, value: grant, maxFeePerGas: price.fee, maxPriorityFeePerGas: 0n,
+  }, (hash) => onSubmitting?.("fundingHash", hash));
   const fundingReceipt = await receiptFor(client, fundingHash);
   requireThat(fundingReceipt.status === "0x1", "Activation funding reverted");
   const [funded, active, quote] = await Promise.all([
@@ -129,11 +153,11 @@ async function activateAndSweep(connection: AtlanticConnection, funder: PrivateK
     accountExists(client, wallet.address),
     latestPrice(client),
   ]);
-  requireThat(active && funded === grantWei && funded > transferGas * quote.fee, "Activation grant or fee changed");
-  const sweepHash = await connection.wallet(wallet).sendTransaction({
-    to: funder.address, value: funded - transferGas * quote.fee, gas: transferGas,
+  requireThat(active && funded === grant && funded > transferGas * quote.fee, "Activation grant or fee changed");
+  const sweepHash = await activationTransfer(client, wallet, {
+    to: funder.address, value: funded - transferGas * quote.fee,
     maxFeePerGas: quote.fee, maxPriorityFeePerGas: quote.fee,
-  });
+  }, (hash) => onSubmitting?.("sweepHash", hash));
   const sweepReceipt = await receiptFor(client, sweepHash);
   const atSweep = BigInt(sweepReceipt.blockNumber);
   const [remaining, existsAtSweep] = await Promise.all([
@@ -149,6 +173,13 @@ async function activateAndSweep(connection: AtlanticConnection, funder: PrivateK
     activationFeeWei: BigInt(sweepReceipt.effectiveGasPrice) * transferGas,
     activeAfterSweep: existsAtSweep, balanceAfterSweepWei: remaining,
   };
+}
+
+function assertRegistrationEvent(receipt: Awaited<ReturnType<typeof receiptFor>>, wallet: Address, target: Address) {
+  const log = receipt.logs.find((item) => sameAddress(item.address, target) && item.topics[0] === registeredTopic);
+  requireThat(log, "Registration event missing from successful onboarding");
+  const { args } = decodeEventLog({ abi: onboardingAbi, eventName: "Registered", data: log.data, topics: log.topics });
+  requireThat(sameAddress(args.wallet, wallet), "Registration event does not identify the original sender");
 }
 
 async function grantQuota(connection: AtlanticConnection, deployment: CompletedDeployment,
@@ -252,12 +283,7 @@ function assertRegistration(
   requireThat(result.kind === "included" && result.receipt.status === "0x1" && result.payer === "sponsor"
     && result.senderBefore === 0n && result.senderAfter === 0n
     && sameAddress(result.authorization?.caller, expectedCaller), "Zero-PHRS sponsorship or callback identity was unverified");
-  const registered = result.receipt.logs.find(
-    (log) => sameAddress(log.address, deployment.onboarding) && log.topics[0] === registeredTopic,
-  );
-  requireThat(registered, "Registration event missing from successful onboarding");
-  const { args } = decodeEventLog({ abi: onboardingAbi, eventName: "Registered", data: registered.data, topics: registered.topics });
-  requireThat(sameAddress(args.wallet, wallet), "Registration event does not identify the original sender");
+  assertRegistrationEvent(result.receipt, wallet, deployment.onboarding);
   return result;
 }
 
@@ -400,16 +426,93 @@ async function boundary() {
   console.log(`A application revert ${reverted.explorer}\nDirect denial ${direct.explorer}\nB control ${control.explorer}\nEvidence ${path}`);
 }
 
+async function faucetFields(client: AtlanticConnection["publicClient"], from: Address,
+  action: Pick<NativeFields, "data" | "gasLimit" | "to">,
+): Promise<NativeFields> {
+  const [quote, nonce] = await Promise.all([latestPrice(client), client.getTransactionCount({ address: from, blockTag: "pending" })]);
+  return {
+    ...action, chainId: ATLANTIC_CHAIN_ID, nonce: BigInt(nonce), maxFeePerGas: quote.fee,
+    maxPriorityFeePerGas: 0n, value: 0n, payer: faucetSponsor, payerData: "0x",
+  };
+}
+
+async function registerWithFaucet(client: AtlanticConnection["publicClient"], wallet: PrivateKeyAccount,
+  fields: NativeFields, cap: bigint, save: (details: Record<string, unknown>) => void,
+) {
+  const dryRun = await client.simulateContract({ address: faucetSponsor, abi: sponsorAbi, functionName: "willPay",
+    args: [paymentContext(fields, wallet.address)], account: wallet.address });
+  requireThat(dryRun.result && cap >= fields.maxFeePerGas, "FaucetSponsor declined the activated wallet before broadcast");
+  const raw = await signSponsoredTransaction(fields, wallet);
+  const hash = await submitRaw(client, raw, (registrationHash) => save({ registrationHash }));
+  const registration = await isolateReceipt(client, faucetSponsor, hash);
+  save({ registration });
+  requireThat(registration.receipt.status === "0x1" && registration.payer === "sponsor"
+    && registration.transaction.type === NATIVE_TRANSACTION_TYPE && sameAddress(registration.transaction.from, wallet.address)
+    && sameAddress(registration.transaction.to, fields.to) && registration.transaction.input === fields.data
+    && registration.senderBefore === 0n && registration.senderAfter === 0n,
+    "Zero-PHRS FaucetSponsor registration was not reconciled");
+  assertRegistrationEvent(registration.receipt, wallet.address, fields.to);
+  return registration;
+}
+
+async function faucetRegistration() {
+  const wallet = signer("ATLANTIC_WARMUP_KEY");
+  const owner = signer("ATLANTIC_OPERATOR_KEY");
+  const deployment = loadDeployment();
+  requireThat(deployment?.onboarding && sameAddress(deployment.owner, owner.address),
+    "The warmup requires your deployed onboarding contract and its deployment owner");
+  requireThat(![owner.address, deployment.issuer, deployment.enroller].some((role) => sameAddress(role, wallet.address)),
+    "Use a fresh controlled wallet for the FaucetSponsor warmup");
+  const target = deployment.onboarding;
+  const connection = await connectAtlantic();
+  const client = connection.publicClient;
+  const data = encodeFunctionData({ abi: onboardingAbi, functionName: "register" });
+  const action = { to: target, data, gasLimit: 100_000n };
+  const initialFields = await faucetFields(client, owner.address, action);
+  const [cap, locked, preflight] = await Promise.all([
+    client.readContract({ address: SPONSOR_REGISTRY, abi: registryAbi, functionName: "maxGasPriceOf", args: [faucetSponsor] }),
+    vault(client, faucetSponsor),
+    client.simulateContract({ address: faucetSponsor, abi: sponsorAbi, functionName: "willPay",
+      args: [paymentContext(initialFields, owner.address)], account: owner.address }),
+  ]);
+  requireThat(preflight.result && cap >= initialFields.maxFeePerGas && locked >= initialFields.gasLimit * initialFields.maxFeePerGas,
+    "The funded campaign FaucetSponsor declined the registration preflight");
+
+  const path = proofPath("faucet-registration");
+  let evidence: Record<string, unknown> = {
+    status: "in-progress", mode: "faucet-warmup-registration", chainId: ATLANTIC_CHAIN_ID,
+    wallet: wallet.address, funder: owner.address, target, payer: faucetSponsor,
+  };
+  mkdirSync(dirname(path), { recursive: true });
+  const lock = join(dirname(deploymentPath()), `faucet-${wallet.address.toLowerCase()}.lock`);
+  writeFileSync(lock, `${path}\n`, { flag: "wx", mode: 0o600 });
+  let submissionPending = false;
+  function save(details: Record<string, unknown>) {
+    evidence = { ...evidence, ...details };
+    writeJson(path, evidence);
+  }
+  try {
+    writeFileSync(path, `${JSON.stringify(evidence, null, 2)}\n`, { flag: "wx" });
+    const activation = await activateAndSweep(connection, owner, wallet, parseEther("0.001"), (step, hash) => {
+      save({ [step]: hash });
+      submissionPending = true;
+    });
+    save({ activation });
+    const fields = await faucetFields(client, wallet.address, action);
+    const registration = await registerWithFaucet(client, wallet, fields, cap, save);
+    save({ status: "verified" });
+    submissionPending = false;
+    console.log(`FaucetSponsor registration ${registration.explorer}\nEvidence ${path}`);
+  } finally {
+    if (!submissionPending) unlinkSync(lock);
+  }
+}
+
 async function warmup() {
   const wallet = signer("ATLANTIC_A_KEY");
   const { publicClient: client } = await connectAtlantic();
   requireThat(await accountExists(client, wallet.address), "Warmup requires an activated wallet under your control");
-  const quote = await latestPrice(client);
-  const fields: NativeFields = {
-    chainId: ATLANTIC_CHAIN_ID, nonce: BigInt(await client.getTransactionCount({ address: wallet.address, blockTag: "pending" })),
-    maxFeePerGas: quote.fee, maxPriorityFeePerGas: 0n, gasLimit: 54_000n, to: wallet.address,
-    value: 0n, data: "0x", payer: faucetSponsor, payerData: "0x",
-  };
+  const fields = await faucetFields(client, wallet.address, { gasLimit: 54_000n, to: wallet.address, data: "0x" });
   const raw = await signSponsoredTransaction(fields, wallet);
   const hash = await submitRaw(client, raw);
   requireThat(hash === keccak256(raw), "Unexpected FaucetSponsor warmup hash");
@@ -431,9 +534,10 @@ async function warmup() {
 
 await run(async () => {
   const args = process.argv.slice(2);
-  requireThat(args.length <= 1 && (args.length === 0 || ["--pilot", "--warmup"].includes(args[0])),
-    "Use verify:atlantic with no arguments, --pilot or --warmup");
+  requireThat(args.length <= 1 && (args.length === 0 || ["--pilot", "--warmup", "--faucet-register"].includes(args[0])),
+    "Use verify:atlantic with no arguments, --pilot, --warmup or --faucet-register");
   if (args[0] === "--warmup") await warmup();
+  else if (args[0] === "--faucet-register") await faucetRegistration();
   else if (args[0] === "--pilot") await pilot();
   else await boundary();
 });

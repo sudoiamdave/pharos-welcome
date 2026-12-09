@@ -22,7 +22,9 @@ The judge demo opens in Guide mode with the current wallet step and a receipt dr
 
 The user can create a dedicated browser testnet wallet or connect an encrypted Ethereum JSON keystore. The wallet signs the native `0x53` transaction locally. Sponsor owners use an injected EVM wallet for ordinary policy updates on Atlantic.
 
-The three Atlantic contracts are deployed and source-verified. See the [deployment manifest](deployments/atlantic.json) and [finalized bytecode checks](evidence/atlantic-deployments.json). The sponsor has finalized action rules and a registry fee cap. Live sponsorship and the challenge boundary transactions require funding the sponsor vault and configuring a working dedicated RPC. For Vercel, use the MongoDB Atlas setup and scheduled indexer in [DEPLOYMENT.md](DEPLOYMENT.md#vercel-hosting).
+The three Atlantic contracts are deployed and source-verified. The app and CLI use the official public Atlantic RPC by default in the example configuration. WelcomeSponsor's own live pilot requires a funded registry vault. The campaign FaucetSponsor can sponsor a separate onboarding warmup. [Deployment manifest](deployments/atlantic.json) · [Finalized bytecode checks](evidence/atlantic-deployments.json) · [Deployment guide](DEPLOYMENT.md)
+
+An active wallet registered on the deployed onboarding contract with 0 PHRS before and after. The native `0x53` receipt and the exact vault debit show that FaucetSponsor covered 0.000082473 PHRS. [Confirmed registration](https://atlantic.pharosscan.xyz/tx/0x67ce606277f2dfd9aa7e078cab08d529fe34ed8a8f120f791e4f66b7dae3ba5c) · [Fee evidence](evidence/atlantic-faucet-registration.json)
 
 ## Run the checks
 

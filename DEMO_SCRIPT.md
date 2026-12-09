@@ -13,4 +13,4 @@ Use **Explore** to visit the four guide stops in the room. **View step** returns
 
 As the sponsor owner, open `/admin` and sign in with your Atlantic wallet. View the receipt, wallet usage, vault and verified charge. The settlement index can lag transaction inclusion. Its finalized block and index position show when the spending figures have caught up.
 
-For judges reproducing the full boundary evidence, follow [DEPLOYMENT.md](DEPLOYMENT.md). [Atlantic Explorer](https://atlantic.pharosscan.xyz)
+To review a live zero-PHRS registration today, open the FaucetSponsor warmup receipt. The `0x53` transaction targets the deployed onboarding contract, and the evidence records the original sender, balance before and after, application event, and exact fee paid by FaucetSponsor. Follow the deployment guide for the separate WelcomeSponsor pilot and boundary verification. [Warmup receipt](https://atlantic.pharosscan.xyz/tx/0x67ce606277f2dfd9aa7e078cab08d529fe34ed8a8f120f791e4f66b7dae3ba5c) · [Fee evidence](evidence/atlantic-faucet-registration.json) · [Deployment guide](DEPLOYMENT.md)

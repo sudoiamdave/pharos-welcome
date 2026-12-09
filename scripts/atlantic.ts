@@ -1,7 +1,7 @@
 import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
 import { dirname } from "node:path";
 import {
-  createPublicClient, createWalletClient, http, isAddress, isHash, isHex, numberToHex,
+  createPublicClient, createWalletClient, http, isAddress, isHash, isHex, keccak256, numberToHex,
   type Address, type Hex, type Hash, type RpcTransaction, type RpcTransactionReceipt,
 } from "viem";
 import { privateKeyToAccount, type PrivateKeyAccount } from "viem/accounts";
@@ -29,10 +29,9 @@ export function sameAddress(a: string | null | undefined, b: string | null | und
   return a != null && b != null && a.toLowerCase() === b.toLowerCase();
 }
 
-export async function connectAtlantic({ allowPublic = false } = {}) {
-  const url = required("ATLANTIC_RPC_URL");
-  requireThat(url.startsWith("https://") && (allowPublic || url.replace(/\/+$/, "") !== ATLANTIC_RPC),
-    "Set ATLANTIC_RPC_URL to a dedicated HTTPS Atlantic Testnet endpoint");
+export async function connectAtlantic() {
+  const url = process.env.ATLANTIC_RPC_URL?.trim() || ATLANTIC_RPC;
+  requireThat(url.startsWith("https://"), "Use an HTTPS Atlantic Testnet endpoint in ATLANTIC_RPC_URL");
   const transport = http(url, { retryCount: 0, timeout: 15_000 });
   const publicClient = createPublicClient({ chain: atlantic, transport, pollingInterval: 2_000 });
   requireThat(await publicClient.getChainId() === ATLANTIC_CHAIN_ID, "RPC must report Atlantic chain ID 688689");
@@ -134,7 +133,7 @@ export async function receiptFor(client: AtlanticConnection["publicClient"], has
       const receipt = await client.request({ method: "eth_getTransactionReceipt", params: [hash] });
       requireThat(receipt?.blockHash === included.blockHash && receipt.transactionHash === hash,
         "Receipt changed while waiting for finality");
-      return receipt as RpcTransactionReceipt;
+      return receipt as RpcTransactionReceipt & { payer?: Address };
     }
     await new Promise((resolve) => setTimeout(resolve, 2_000));
   }
@@ -155,10 +154,12 @@ export async function accountExists(client: AtlanticConnection["publicClient"], 
   return state.isExist;
 }
 
-export async function submitRaw(client: AtlanticConnection["publicClient"], raw: Hex) {
+export async function submitRaw(client: AtlanticConnection["publicClient"], raw: Hex, onSubmitting?: (hash: Hash) => void) {
   requireThat(isHex(raw, { strict: true }), "Invalid raw transaction");
+  const expected = keccak256(raw);
+  onSubmitting?.(expected);
   const hash = await client.request({ method: "eth_sendRawTransaction", params: [raw] });
-  requireThat(isHash(hash), "RPC returned an invalid transaction hash");
+  requireThat(isHash(hash) && hash.toLowerCase() === expected, "RPC returned a hash that differs from the signed transaction");
   return hash;
 }
 

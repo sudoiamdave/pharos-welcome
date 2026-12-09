@@ -51,7 +51,7 @@ async function deploy() {
     sponsor: foundryArtifact("WelcomeSponsor"),
     fixture: foundryArtifact("BoundaryFixture"),
   };
-  const { publicClient: client, wallet } = await connectAtlantic({ allowPublic: !fundVault });
+  const { publicClient: client, wallet } = await connectAtlantic();
   const ownerClient = wallet(owner);
   const [latest, ownerWei, registryCode] = await Promise.all([
     client.getBlock({ blockTag: "latest" }), client.getBalance({ address: owner.address }),

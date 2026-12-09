@@ -1,6 +1,6 @@
 # Atlantic deployment
 
-Use only Atlantic testnet wallets under your control and a dedicated ZAN or Alchemy Atlantic endpoint. The signer must have gas for deployment and a registry deposit. At a 1 gwei fee cap the current working estimate for the deposit floor is 20 PHRS. Allow headroom and validate the amount with a successful pilot. The deployment prints the vault balance separately from confirmation of sponsorship. [Atlantic network](https://docs.pharos.xyz/getting-started/network/atlantic-testnet) · [ZAN](https://docs.pharos.xyz/tooling-and-infrastructure/rpc/zan) · [Alchemy](https://docs.pharos.xyz/tooling-and-infrastructure/rpc/alchemy)
+Use Atlantic testnet wallets under your control. The CLI defaults to the official public Atlantic RPC. Run verification sequentially within its 500 requests per five minutes and 64 pending transactions per address. The campaign asks for a dedicated endpoint for independent verification. At a 1 gwei fee cap, 20 PHRS remains the working estimate for WelcomeSponsor's registry deposit floor. Confirm the floor with a successful custom-sponsor pilot. [Atlantic network](https://docs.pharos.xyz/getting-started/network/atlantic-testnet) · [Campaign brief](https://daffy-helicona-72b.notion.site/Build-Gasless-on-Pharos-Developer-Challenge-42be6346f1e880538bc4d1da4389ca72)
 
 ## Confirmed Atlantic deployment
 
@@ -22,7 +22,7 @@ Keep a private environment file outside the repository with restrictive permissi
 
 | Variable | Use |
 | --- | --- |
-| `ATLANTIC_RPC_URL` | Dedicated endpoint with native transaction fields, finalized reads, archive balances and `eth_getProof.isExist`. |
+| `ATLANTIC_RPC_URL` | HTTPS Atlantic endpoint for native transaction fields, finalized reads, archive balances, and `eth_getProof.isExist`. The CLI defaults to `https://atlantic.dplabs-internal.com`. |
 | `ATLANTIC_OPERATOR_KEY` | Owner/deployer testnet key. |
 | `VOUCHER_ISSUER_PRIVATE_KEY` | Off-chain voucher issuer testnet key. |
 | `DEMO_OPERATOR_PRIVATE_KEY` | Activation grant funder and on-chain demo enroller. |
@@ -30,6 +30,7 @@ Keep a private environment file outside the repository with restrictive permissi
 | `ATLANTIC_FEE_CAP_WEI` | Registry and initial rule fee cap. Defaults to 1 gwei. |
 | `ATLANTIC_NATIVE_CALLER` | Optional verified protocol callback caller. Defaults to the draft's sender binding. |
 | `ATLANTIC_A_KEY`, `ATLANTIC_B_KEY`, `ATLANTIC_C_KEY` | Controlled role keys for incremental live proof. B must be unregistered and sponsorship-ready with zero native balance at the control call. |
+| `ATLANTIC_WARMUP_KEY` | Fresh, controlled testnet signer for `--faucet-register`. |
 | `ATLANTIC_DEPLOYMENT_JSON`, `ATLANTIC_EVIDENCE_DIR` | Override the default deployment manifest and evidence directory. |
 
 ```sh
@@ -40,11 +41,19 @@ node --env-file=/absolute/private/atlantic.env --import tsx scripts/verify-atlan
 node --env-file=/absolute/private/atlantic.env --import tsx scripts/verify-atlantic.ts
 ```
 
-Use `npm run deploy:atlantic -- --contracts-only` to create the three contracts and save the manifest before vault funding. This mode accepts the official public Atlantic RPC and checks the estimated upper bound before broadcasting. Use `npm run deploy:atlantic -- --configure-only` to finalize the allowlist rules and registry fee cap for the deployed contracts without a vault deposit. The command accepts the official public Atlantic RPC for these ordinary owner transactions, checks gas estimates, and records each hash before waiting for finality. Resume with the default deploy command and the dedicated endpoint to fund the vault.
+Use `npm run deploy:atlantic -- --contracts-only` to create the three contracts and save the manifest before vault funding. Use `npm run deploy:atlantic -- --configure-only` to finalize the allowlist and registry fee cap. The CLI checks gas estimates and records each hash before waiting for finality. Resume with the default deploy command to fund the vault.
 
 The equivalent npm entry points are `npm run deploy:atlantic`, `npm run verify:atlantic -- --pilot`, and `npm run verify:atlantic` with the environment already loaded. For the campaign warmup use `npm run verify:atlantic -- --warmup` with your activated warmup key set as `ATLANTIC_A_KEY`. Run each verification mode once against its starting state. Review the manifest and saved hashes after provider errors before retrying. The deployment resumes its recorded steps.
 
 Review `deployments/atlantic.json` and the pilot and boundary JSON files under `evidence/`. Require recorded confirmation, exact fee reconciliation, and a successful B control before treating the demonstration as live. Preserve those public artifacts alongside the fee write-up in the submission. Compare historical registry balances around the receipt block when reproducing fee evidence.
+
+## FaucetSponsor onboarding warmup
+
+Use `npm run verify:atlantic -- --faucet-register` with the deployment owner key and `ATLANTIC_WARMUP_KEY`. Use a new evidence directory for a reproduction. The command checks the campaign FaucetSponsor's policy, sends a 0.001 PHRS activation grant, and sweeps the leftover balance back to the funder. It then sends the exact registration call from the active zero-PHRS wallet and records the finalized receipt, sender balances, application event, and isolated registry debit. At 1 gwei, budget 0.001021 PHRS for the grant and its first transfer. The grant and sweep fees total 0.000042 PHRS when both use 21,000 gas at that rate.
+
+This is a campaign FaucetSponsor warmup for the onboarding contract. The Track 1 boundary cases and Account B control are collected using the organizer's assigned accounts or the funded project sponsor. If a warmup command stops partway through, inspect the saved hashes and chain state before retrying. [Campaign brief](https://daffy-helicona-72b.notion.site/Build-Gasless-on-Pharos-Developer-Challenge-42be6346f1e880538bc4d1da4389ca72)
+
+The confirmed run returned 0.000979 PHRS of the grant. The activation and sweep together cost 0.000042 PHRS. At finalized block 34,220,450 the sender stayed at 0 PHRS, `Registered` identified the original sender, and the 82,473 gas used at 1 gwei matched FaucetSponsor's 0.000082473 PHRS registry debit. [Activation grant](https://atlantic.pharosscan.xyz/tx/0xdac3933b1e30443d620ac33eda2aa675c4e5ee8d029021badd1f13d8c024b48e) · [Balance sweep](https://atlantic.pharosscan.xyz/tx/0xcaf3816449adf42c7301e2d267142d303fe574879e54bd067f50feae16a2591f) · [Registration](https://atlantic.pharosscan.xyz/tx/0x67ce606277f2dfd9aa7e078cab08d529fe34ed8a8f120f791e4f66b7dae3ba5c) · [Evidence](evidence/atlantic-faucet-registration.json)
 
 ## Verify contract source
 
@@ -90,7 +99,7 @@ Set these server-side variables in the intended Vercel environment.
 | `MONGODB_URI` | The authenticated Atlas `mongodb+srv://` connection string using TLS. |
 | `MONGODB_DB` | The environment's database name. The default is `pharos_welcome`. |
 | `CRON_SECRET` | A random secret for the indexer route. Vercel sends it as a bearer token. |
-| Atlantic and app settings | Use the addresses, sponsor deployment block, dedicated RPC, pilot-verified vault floor and fee cap, operator and issuer keys, and invite codes described above. |
+| Atlantic and app settings | Use the addresses, sponsor deployment block, Atlantic RPC, pilot-verified vault floor and fee cap, operator and issuer keys, and invite codes described above. |
 
 Use separate databases and separate Atlantic sponsor deployments with dedicated operators for writable preview and production environments. Nonce reservations and worker leases are scoped to the database. A preview that needs only the interface can omit `ATLANTIC_RPC_URL`. Add the deployment's outbound network access in Atlas before running the hosted smoke test. The hosted runtime returns a storage error when its shared database is missing or unavailable. [MongoDB Atlas driver connections](https://www.mongodb.com/docs/drivers/node/current/connect/connection-targets/) · [Atlas IP access lists](https://www.mongodb.com/docs/atlas/security/ip-access-list/)
 

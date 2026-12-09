@@ -7,6 +7,7 @@ type IsolatedFee = {
   senderAfter: bigint;
   vaultBefore: bigint;
   vaultAfter: bigint;
+  registryLogCount: number;
 };
 
 export function reconcileIsolatedFee(proof: IsolatedFee): {
@@ -16,7 +17,7 @@ export function reconcileIsolatedFee(proof: IsolatedFee): {
   const feeWei = proof.gasUsed * proof.gasPrice;
   const senderDebit = proof.senderBefore - proof.senderAfter;
   const vaultDebit = proof.vaultBefore - proof.vaultAfter;
-  if (feeWei <= 0n) return { payer: "unresolved", feeWei };
+  if (feeWei <= 0n || (proof.native && proof.registryLogCount !== 0)) return { payer: "unresolved", feeWei };
   if (proof.native && proof.approved) {
     return { payer: senderDebit === 0n && vaultDebit === feeWei ? "sponsor" : "unresolved", feeWei };
   }
