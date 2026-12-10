@@ -4,6 +4,10 @@ Pharos Welcome lets a dApp sponsor a new user's first actions on Pharos Atlantic
 
 **Challenge entry** · Track 1, Custom `willPay` Policy Contract. [Campaign rules](https://daffy-helicona-72b.notion.site/Build-Gasless-on-Pharos-Developer-Challenge-42be6346f1e880538bc4d1da4389ca72)
 
+## Hosted demo
+
+Open the judge demo to inspect the finalized registration and its fee evidence. The Guide checks a connected wallet's eligibility against the live WelcomeSponsor policy. [Pharos Welcome](https://pharos-welcome.vercel.app) · [Judge demo](https://pharos-welcome.vercel.app/demo)
+
 ## Run locally
 
 Use Node.js 24 or later, npm, and [Foundry](https://book.getfoundry.sh/getting-started/installation).

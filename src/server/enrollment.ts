@@ -8,6 +8,7 @@ import { checkChain, exists, finalizedBlock, quota, rawReceipt, rawTransaction, 
 import type { Database } from "./db";
 import { ApiError } from "./http";
 import { hashText } from "./session";
+import { sponsorAvailable } from "./sponsor-pool";
 import type { SyncLease } from "./sync-lease";
 
 type Sweep = NonNullable<ActivationState["sweep"]>;
@@ -109,6 +110,9 @@ export async function enroll(db: Database, chain: Runtime, wallet: Address, invi
   if (walletQuota[0] > 0) return { phase: "complete" };
   const grant = chain.config.grant;
   if (!isActive) validateGrant(grant, head.baseFeePerGas);
+  if (!await sponsorAvailable(chain, head)) {
+    throw new ApiError(409, "sponsor_unavailable", "WelcomeSponsor is unavailable. Your invite can be used when sponsorship resumes.");
+  }
   const slots = perWallet > 0n && budget >= allocated ? (budget - allocated) / perWallet : 0n;
   const ceiling = slots + BigInt(completed);
   const phase = isActive ? "enrolling" : "funding";

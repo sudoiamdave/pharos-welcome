@@ -111,7 +111,7 @@ test("a preactivated keyfile signs a native envelope and shows confirmation only
   });
 
   await connectKeyfile(page, fixture);
-  await expect(page.getByText("0 PHRS", { exact: true })).toBeVisible();
+  await expect(page.getByRole("tabpanel", { name: "Guide" }).getByText("0 PHRS", { exact: true })).toBeVisible();
   await page.getByRole("button", { name: "Sign and register" }).click();
   await expect(page.getByRole("alert").filter({ hasText: "The sponsor cannot cover this action." })).toBeVisible();
   expect(record).toBeUndefined();
@@ -180,7 +180,7 @@ test("fresh activation signs the precise sweep and restores the displayed zero b
   await page.getByRole("button", { name: "Request activation" }).click();
   await expect(page.getByText("0.01 PHRS", { exact: true })).toBeVisible();
   await page.getByRole("button", { name: "Sign activation transfer" }).click();
-  await expect(page.getByText("0 PHRS", { exact: true })).toBeVisible();
+  await expect(page.getByRole("tabpanel", { name: "Guide" }).getByText("0 PHRS", { exact: true })).toBeVisible();
   await expect(page.getByRole("button", { name: "Sign and register" })).toBeEnabled();
 });
 

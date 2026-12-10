@@ -198,6 +198,16 @@ function deferred() {
 }
 
 describe("configured native sponsorship (fixture RPC)", () => {
+  it("reports an unfunded vault before prompting new wallets to activate or use an invite", async () => {
+    fixture.locked = 0n;
+    fixture.account(b.address).active = true;
+    for (const wallet of [a, b]) {
+      const status = await walletStatus(db, chain, wallet.address);
+      expect(status.eligibility).toBe("unavailable");
+      expect(status.actions.every(({ eligible }) => !eligible)).toBe(true);
+    }
+  });
+
   it("prepares a voucher for a zero-PHRS wallet and submits only the exact signed quote", async () => {
     approve();
     const status = await walletStatus(db, chain, a.address);
@@ -314,6 +324,20 @@ describe("configured native sponsorship (fixture RPC)", () => {
 });
 
 describe("configured activation (fixture RPC)", () => {
+  it("keeps the invite available and avoids funding or enrollment when the vault is unavailable", async () => {
+    fixture.locked = 0n;
+    fixture.account(b.address).active = true;
+    await expect(enroll(db, chain, a.address, firstInvite)).rejects.toMatchObject({ code: "sponsor_unavailable" });
+    await expect(enroll(db, chain, b.address, firstInvite)).rejects.toMatchObject({ code: "sponsor_unavailable" });
+    expect(await activationStatus(db, chain, a.address)).toBeUndefined();
+    expect(await activationStatus(db, chain, b.address)).toBeUndefined();
+    await runSync(db, chain.config);
+    expect(fixture.submitted).toEqual([]);
+
+    fixture.locked = parseEther("25");
+    await expect(enroll(db, chain, a.address, firstInvite)).resolves.toEqual({ phase: "funding" });
+  });
+
   it("processes an existing enrollment through the authorized cron route", async () => {
     const key = "indexer-fixture-token";
     vi.stubEnv("CRON_SECRET", key);
@@ -410,8 +434,10 @@ describe("configured activation (fixture RPC)", () => {
     await runSync(db, chain.config);
     expect(fixture.submitted).toEqual([fundingRaw, fundingRaw]);
     expect(fixture.account(a.address)).toMatchObject({ active: true, balance: grant, nonce: 0, limit: 0 });
+    fixture.locked = 0n;
     const activation = await activationStatus(db, chain, a.address);
     expect(activation).toMatchObject({ phase: "sweep", fundingHash });
+    expect(await walletStatus(db, chain, a.address)).toMatchObject({ eligibility: "activation-required", activation: { phase: "sweep" } });
     const quote = activation!.sweep!;
     const sweep = {
       type: "eip1559" as const, chainId: ATLANTIC_CHAIN_ID, nonce: quote.nonce, gas: BigInt(quote.gas),
@@ -430,6 +456,7 @@ describe("configured activation (fixture RPC)", () => {
     expect(await activationStatus(db, chain, a.address)).toMatchObject({ phase: "confirming", sweepHash });
     await runSync(db, chain.config);
     expect(fixture.account(a.address)).toMatchObject({ active: true, balance: 0n, nonce: 1, limit: 0 });
+    fixture.locked = parseEther("25");
     await runSync(db, chain.config);
     await runSync(db, chain.config);
     expect(await activationStatus(db, chain, a.address)).toMatchObject({ phase: "complete", fundingHash, sweepHash });

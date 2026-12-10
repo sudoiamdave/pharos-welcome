@@ -77,6 +77,8 @@ npm start
 
 ## Vercel hosting
 
+The public deployment uses `https://pharos-welcome.vercel.app` as its application origin. The judge demo displays the verified warmup receipt and keeps the registration controls tied to live wallet and sponsor state. [Hosted app](https://pharos-welcome.vercel.app) · [Judge demo](https://pharos-welcome.vercel.app/demo)
+
 The Atlas CLI created project **Pharos Welcome** and the free M0 cluster **pharos-welcome** in AWS US East. The app uses database `pharos_welcome` with a database-scoped read/write user. The local connection settings belong in the ignored `.env.local` file.
 
 Use Atlas CLI for the cluster, database user, and network access. Use the app's `db:init` command to create the database collections and indexes. The app requires a replica set or sharded cluster for transactions. To inspect an existing setup, set `ATLAS_PROJECT_ID` to your project ID and run:

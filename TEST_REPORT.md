@@ -7,7 +7,8 @@
 | `forge test` | 16 passed, including 256 fuzz runs. |
 | `forge coverage --report summary --no-match-coverage '^test/'` | 89.31% contract line coverage, 86.39% statements, 91.67% functions, 55.88% branches. |
 | `npm run test:coverage` | 61 passed. The SDK and server modules reached 87.38% lines, 84.13% statements, 91.26% functions, and 81.02% branches. |
-| `npm run test:e2e` | 14 Chromium tests passed. |
+| `npm test` | 63 passed, including unfunded-vault eligibility, enrollment rejection, and recovery of an existing activation. |
+| `npm run test:e2e` | 15 Chromium tests passed, including the finalized registration proof at 320 px. |
 | `npm run typecheck` and `npm run build` | Passed. |
 | `npm run db:init` | Connected to Atlas and initialized `pharos_welcome`. Verified indexes across 13 collections. A transaction committed and was visible to a separate client. |
 | Production app smoke | `/`, `/demo`, and `/admin` returned HTTP 200. An Atlas-backed wallet session survived a Next.js restart and was revoked by logout. The wallet API read the live Atlantic deployer balance. The owner API returned both enabled onboarding rules at finalized block 34,218,822 before their setup logs were indexed. |
@@ -31,6 +32,6 @@ An earlier coverage run timed out in the pending-queue fixture while the build c
 | MongoDB persistence | Implemented and verified on Atlas | Sign-in, session durability, topology validation, and multi-client reads. |
 | Sponsor console and indexer | Implemented and tested | Historical settlement, canonical ordering, external sponsor isolation, ambiguous settlement, and resumption after a worker deadline tested with fixtures. |
 | WelcomeSponsor pilot, A/B/C boundaries and B control | Pending live verification | The project sponsor vault is empty. The campaign provides assigned A/B/C accounts with access to a funded pool for qualifying boundary evidence. |
-| Vercel deployment | Configuration prepared | The hosted app and Atlas network access need verification in the intended Vercel account. |
+| Vercel deployment | Public frontend deployed | The public landing page, judge demo, and sponsor console returned HTTP 200. [Pharos Welcome](https://pharos-welcome.vercel.app) |
 
 The initial 0.01 PHRS grant funded ordinary contract deployment and setup. The three deployment transactions consumed 0.002502432 PHRS and the four configuration transactions consumed 0.000217932 PHRS. At finalized block 34,217,946, the owner held 0.007279636 PHRS, the registry cap was 1 gwei, and the vault was empty. The WelcomeSponsor deposit and live pilot, two boundary receipts, and Account B control remain outstanding. [Finalized block](https://atlantic.pharosscan.xyz/block/34217946) · [Deployment evidence](evidence/atlantic-deployments.json)

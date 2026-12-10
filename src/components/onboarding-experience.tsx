@@ -4,7 +4,7 @@ import { ArrowRight, ArrowUpRight, Waves } from "lucide-react";
 import dynamic from "next/dynamic";
 import Image from "next/image";
 import Link from "next/link";
-import { useEffect, useRef, useState, type KeyboardEvent } from "react";
+import { useEffect, useRef, useState, type KeyboardEvent, type ReactNode } from "react";
 import { ATLANTIC_EXPLORER } from "../lib/network";
 import { focusGuideStep, OnboardingGuide, type OnboardingStep } from "./onboarding-guide";
 import { useOnboarding } from "./use-onboarding";
@@ -17,7 +17,12 @@ const AtlanticExplore = dynamic(() => import("./atlantic-explore").then((module)
   loading: () => <p className="panel explore-loading" role="status">Loading the Atlantic passage…</p>,
 });
 
-function Demo({ check, connect, explorer }: { check: ReturnType<typeof useOnboarding>; connect(): void; explorer: string }) {
+function Demo({ check, connect, explorer, proof }: {
+  check: ReturnType<typeof useOnboarding>;
+  connect(): void;
+  explorer: string;
+  proof?: ReactNode;
+}) {
   const [tab, setTab] = useState<"guide" | "explore">("guide");
   const stepToFocus = useRef<OnboardingStep>(undefined);
   const guideTab = useRef<HTMLButtonElement>(null);
@@ -46,6 +51,7 @@ function Demo({ check, connect, explorer }: { check: ReturnType<typeof useOnboar
         <h1>Run the live onboarding demo</h1>
         <p>Try a sponsored action, then verify the transaction and fee payer.</p>
       </header>
+      {proof}
       <div className="demo-tabs" role="tablist" aria-label="Demo modes" onKeyDown={handleTabKeys}>
         <button ref={guideTab} type="button" role="tab" id="guide-tab" aria-controls="guide-panel" aria-selected={tab === "guide"} tabIndex={tab === "guide" ? 0 : -1} onClick={() => setTab("guide")}>Guide</button>
         <button ref={exploreTab} type="button" role="tab" id="explore-tab" aria-controls="explore-panel" aria-selected={tab === "explore"} tabIndex={tab === "explore" ? 0 : -1} onClick={() => setTab("explore")}>Explore</button>
@@ -60,7 +66,7 @@ function Demo({ check, connect, explorer }: { check: ReturnType<typeof useOnboar
   );
 }
 
-export function OnboardingExperience({ demo = false }: { demo?: boolean }) {
+export function OnboardingExperience({ demo = false, proof }: { demo?: boolean; proof?: ReactNode }) {
   const { wallet, config } = useWallet();
   const [connectOpen, setConnectOpen] = useState(false);
   const check = useOnboarding();
@@ -68,7 +74,7 @@ export function OnboardingExperience({ demo = false }: { demo?: boolean }) {
   const connect = () => setConnectOpen(true);
   return (
     <>
-      {demo ? <Demo check={check} connect={connect} explorer={explorer} /> : (
+      {demo ? <Demo check={check} connect={connect} explorer={explorer} proof={proof} /> : (
         <>
           <section className="hero">
             <div className="hero-copy">

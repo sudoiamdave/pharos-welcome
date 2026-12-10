@@ -6,7 +6,7 @@ import { createChallenge, hashText, sessionAddress, startSession } from "../src/
 import { buildSweep, verifySweep } from "../src/server/activation-quote";
 import { openDatabase } from "../src/server/db";
 import { classifyReceipt, reconcilesSponsor, type ReceiptObservation } from "../src/server/settlement";
-import { vaultSupportsSponsorship } from "../src/server/sponsorship";
+import { vaultSupportsSponsorship } from "../src/server/sponsor-pool";
 import { openTestDatabase } from "./mongo-test";
 
 const origin = "http://localhost:3000";

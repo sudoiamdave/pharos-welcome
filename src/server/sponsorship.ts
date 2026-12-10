@@ -1,14 +1,15 @@
 import { encodeFunctionData, isAddressEqual, type Address, type Hex } from "viem";
-import { actionFunctions, onboardingAbi, registryAbi, sponsorAbi } from "../lib/contracts";
+import { actionFunctions, onboardingAbi, sponsorAbi } from "../lib/contracts";
 import type { ActionId, SponsorQuote, TransactionRecord, WalletStatus } from "../lib/model";
 import { decodeSignedSponsoredTransaction, nativeSigningHash, serializeNativeFields } from "../lib/native";
 import { ATLANTIC_CHAIN_ID } from "../lib/network";
 import { issueVoucher, paymentContext } from "../lib/voucher";
-import { checkChain, exists, finalizedBlock, lockedBalance, quota, rawReceipt, rawTransaction, submission, tag, type Runtime } from "./chain";
+import { checkChain, exists, finalizedBlock, quota, rawReceipt, rawTransaction, submission, tag, type Runtime } from "./chain";
 import { isDuplicateKey, type Database } from "./db";
 import { activationStatus } from "./enrollment";
 import { ApiError } from "./http";
 import { history } from "./indexer";
+import { sponsorAvailable } from "./sponsor-pool";
 
 const actions = ["register", "claimBadge"] as const;
 
@@ -39,29 +40,6 @@ export function setupWallet(address: Address): WalletStatus {
   };
 }
 
-export function vaultSupportsSponsorship({ locked, maxPrice, pending, minimum, verifiedFeeCap }: {
-  locked: bigint; maxPrice: bigint; pending: bigint; minimum: bigint | null; verifiedFeeCap: bigint | null;
-}) {
-  return minimum !== null && minimum > 0n && locked >= minimum && pending === 0n &&
-    verifiedFeeCap !== null && maxPrice > 0n && maxPrice === verifiedFeeCap;
-}
-
-async function pool(chain: Runtime, blockNumber: bigint) {
-  const { sponsor, registry, vaultMinimum, vaultFeeCap } = chain.config;
-  const [locked, maxPrice, pending, paused, issuer] = await Promise.all([
-    lockedBalance(chain, blockNumber),
-    chain.client.readContract({ address: registry, abi: registryAbi, functionName: "maxGasPriceOf", args: [sponsor], blockNumber }),
-    chain.client.readContract({ address: registry, abi: registryAbi, functionName: "withdrawalOf", args: [sponsor], blockNumber }),
-    chain.client.readContract({ address: sponsor, abi: sponsorAbi, functionName: "paused", blockNumber }),
-    chain.client.readContract({ address: sponsor, abi: sponsorAbi, functionName: "issuer", blockNumber }),
-  ]);
-  return {
-    maxPrice, usable: vaultSupportsSponsorship({
-      locked, maxPrice, pending: pending[0], minimum: vaultMinimum, verifiedFeeCap: vaultFeeCap,
-    }) && !paused && !!chain.config.issuer && isAddressEqual(issuer, chain.config.issuer.address),
-  };
-}
-
 function onboardingState(chain: Runtime, address: Address, blockNumber?: bigint) {
   const read = (functionName: "registered" | "hasBadge") => chain.client.readContract({
     address: chain.config.onboarding, abi: onboardingAbi, functionName, args: [address], blockNumber,
@@ -80,10 +58,10 @@ export async function walletStatus(db: Database, chain: Runtime, address: Addres
   await checkChain(chain);
   const head = await finalizedBlock(chain);
   const at = head.number;
-  const [balance, active, [registered, hasBadge], walletQuota, sponsorPool, activation, configuredRules, records] = await Promise.all([
+  const [balance, active, [registered, hasBadge], walletQuota, ready, activation, configuredRules, records] = await Promise.all([
     chain.client.getBalance({ address, blockNumber: at }), exists(chain, address, tag(at)),
     onboardingState(chain, address, at),
-    quota(chain, address, at), pool(chain, at), activationStatus(db, chain, address),
+    quota(chain, address, at), sponsorAvailable(chain, head), activationStatus(db, chain, address),
     Promise.all(actions.map(async (action) => ruleFor(chain, action, at))),
     history(db, chain, address),
   ]);
@@ -92,10 +70,11 @@ export async function walletStatus(db: Database, chain: Runtime, address: Addres
   const base = head.baseFeePerGas ?? 0n;
   let eligibility: WalletStatus["eligibility"] = "eligible";
   if (activation && activation.phase !== "complete") eligibility = activation.phase === "failed" ? "unavailable" : "activation-required";
+  else if (!ready) eligibility = "unavailable";
   else if (!active) eligibility = "activation-required";
   else if (!limit) eligibility = "invite-required";
   else if (remaining === 0 || reserved === 0n) eligibility = "exhausted";
-  else if (!enabled || !sponsorPool.usable || sponsorPool.maxPrice < base || base <= 0n) eligibility = "unavailable";
+  else if (!enabled) eligibility = "unavailable";
   const availability = actions.map((id, index) => {
     const [gasLimit, feeCap, allowed] = configuredRules[index];
     let reason: string | undefined;
@@ -119,12 +98,12 @@ export async function prepare(db: Database, chain: Runtime, wallet: Address, act
   const issuer = chain.config.issuer;
   if (!issuer) throw new ApiError(503, "issuer_unavailable", "The voucher signer has not been configured.");
   const latest = await chain.client.getBlock({ blockTag: "latest" });
-  const [walletNonce, sponsorPool, [gasLimit, ruleFeeCap, enabled]] = await Promise.all([
+  const [walletNonce, ready, [gasLimit, ruleFeeCap, enabled]] = await Promise.all([
     chain.client.getTransactionCount({ address: wallet, blockTag: "pending" }),
-    pool(chain, latest.number), ruleFor(chain, action, latest.number),
+    sponsorAvailable(chain, latest), ruleFor(chain, action, latest.number),
   ]);
   const maxFeePerGas = latest.baseFeePerGas ?? 0n;
-  if (!sponsorPool.usable || !enabled || maxFeePerGas <= 0n || maxFeePerGas > ruleFeeCap || maxFeePerGas > sponsorPool.maxPrice) {
+  if (!ready || !enabled || maxFeePerGas > ruleFeeCap) {
     throw new ApiError(409, "sponsor_unavailable", "The current Atlantic fee is outside the sponsor policy.");
   }
   const data = encodeFunctionData({ abi: onboardingAbi, functionName: actionFunctions[action].name });

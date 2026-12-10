@@ -1,0 +1,43 @@
+.proof {
+  display: grid;
+  grid-template-areas: "overview receipt" "facts facts";
+  grid-template-columns: minmax(0, 1fr) auto;
+  gap: 14px 18px;
+  margin-top: 20px;
+  padding: clamp(14px, 2vw, 20px);
+}
+
+.overview {
+  grid-area: overview;
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+
+.overview h2 { font-size: 1.65rem; }
+.overview p { margin-top: 4px; color: var(--muted); font-size: .875rem; }
+.icon { background: var(--positive); }
+
+.facts {
+  grid-area: facts;
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 10px 14px;
+  margin: 0;
+  padding-top: 12px;
+  border-top: 1px solid var(--line);
+}
+
+.facts dt { color: var(--muted); font-size: .8rem; }
+.facts dd { font: .875rem/1.5 var(--mono); overflow-wrap: anywhere; }
+.facts code { font: inherit; }
+.receipt { grid-area: receipt; align-self: center; justify-self: start; }
+
+@media (max-width: 600px) {
+  .proof {
+    grid-template-areas: "overview" "facts" "receipt";
+    grid-template-columns: minmax(0, 1fr);
+  }
+
+  .facts { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+}

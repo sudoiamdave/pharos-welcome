@@ -22,6 +22,23 @@ test("the demo opens in Guide with Connect as the current step", async ({ page }
   await expect(page.getByRole("button", { name: "Sign and register" })).toBeDisabled();
 });
 
+test("the demo exposes the finalized FaucetSponsor registration on a narrow viewport", async ({ page }) => {
+  await page.setViewportSize({ width: 320, height: 740 });
+  await page.goto("/demo");
+  const proof = page.getByRole("region", { name: "Finalized registration" });
+  await expect(proof).toBeVisible({ timeout: 4_000 });
+  await expect(proof).toContainText("FaucetSponsor");
+  await expect(proof.getByText("Balance before", { exact: true })).toBeVisible();
+  await expect(proof.getByText("Balance after", { exact: true })).toBeVisible();
+  await expect(proof.getByText("0 PHRS", { exact: true })).toHaveCount(2);
+  await expect(proof.getByText("0x53", { exact: true })).toBeVisible();
+  await expect(proof.getByText("0.000082473 PHRS", { exact: true })).toBeVisible();
+  await expect(proof.getByRole("link", { name: "View Atlantic receipt" })).toHaveAttribute(
+    "href", "https://atlantic.pharosscan.xyz/tx/0x67ce606277f2dfd9aa7e078cab08d529fe34ed8a8f120f791e4f66b7dae3ba5c",
+  );
+  expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(320);
+});
+
 test("the admin route gates owner controls", async ({ page }) => {
   await page.goto("/demo");
   await page.getByRole("link", { name: "Sponsor console" }).click();
