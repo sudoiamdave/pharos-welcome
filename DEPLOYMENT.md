@@ -109,6 +109,8 @@ Active wallet, admin, and transaction requests schedule a bounded indexer batch.
 
 After deploying, open the app at the configured origin. Exercise sign-in, invite redemption, and reopening a pending transaction from a new browser session. Check that the receipt and attribution progress through the shared database, then verify the transaction in Atlantic Explorer.
 
+For the public Vercel Hobby deployment, Atlas documents `0.0.0.0/0` in the dedicated Pharos Welcome project's IP access list because Vercel uses dynamic outbound addresses. Keep the database-scoped credentials and the TLS SRV connection. A hosted request to `/api/config` must return HTTP 200 with `configured: true` before testing wallet sign-in. [Atlas Vercel access lists](https://www.mongodb.com/docs/atlas/reference/partner-integrations/vercel/#std-label-vercel-access-lists) · [Hosted configuration check](https://pharos-welcome.vercel.app/api/config)
+
 Before judging, disable the boundary fixture selector through the owner console after collecting its receipts. Activate the pause control if you need to stop new sponsored approvals. Resume after the issue is resolved and the current settings pass preflight.
 
 To reclaim vault funds, pause approvals and have the owner call `requestVaultWithdrawal(amount)`. Read the Registry's `withdrawalOf(sponsor)` and wait for its readiness time, then call `claimVaultWithdrawal()` and `recoverWithdrawnFunds(recipient, amount)` as the owner. Test the registry's delay and payout with the live pilot before relying on this procedure.

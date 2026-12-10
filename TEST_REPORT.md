@@ -6,7 +6,7 @@
 | --- | --- |
 | `forge test` | 16 passed, including 256 fuzz runs. |
 | `forge coverage --report summary --no-match-coverage '^test/'` | 89.31% contract line coverage, 86.39% statements, 91.67% functions, 55.88% branches. |
-| `npm run test:coverage` | 61 passed. The SDK and server modules reached 87.38% lines, 84.13% statements, 91.26% functions, and 81.02% branches. |
+| `npm run test:coverage` | 63 passed. The SDK and server modules reached 87.46% lines, 84.31% statements, 91.26% functions, and 81.59% branches. |
 | `npm test` | 63 passed, including unfunded-vault eligibility, enrollment rejection, and recovery of an existing activation. |
 | `npm run test:e2e` | 15 Chromium tests passed, including the finalized registration proof at 320 px. |
 | `npm run typecheck` and `npm run build` | Passed. |
@@ -16,6 +16,7 @@
 | `forge build && npm run verify:contracts` | Matched all three finalized Atlantic creation inputs and runtime bytecode. The runtime comparison masks compiler-declared immutable locations. The exact creation input independently includes their constructor values. |
 | `npm run verify:atlantic -- --faucet-register` | Verified a fresh wallet's grant, zero-balance sweep, native registration, and exact FaucetSponsor debit using the public RPC. [Warmup evidence](evidence/atlantic-faucet-registration.json) |
 | Public RPC wallet API smoke | The production app read the live warmup wallet as active and registered with 0 PHRS. The local MongoDB replica-set run passed. The Atlas-backed run passed on retry after an initial storage connection error. |
+| Hosted browser smoke | The public judge demo showed the recorded receipt and let viewers open Explore at 1440 px and 320 px. |
 
 The contract tests cover one-time onboarding, badge requirements, caller and action isolation, voucher binding, wallet and global caps, canonical ordering of competing requests, and a local registry-recovery fixture. TypeScript tests use a loopback MongoDB replica set and local RPC fixtures to exercise concurrent reservations, recovery after reconnect, receipt indexing, and fee reconciliation. Chromium exercises both activation paths with RPC fixtures, pending and confirmed receipt states, disconnection, the network switch, the gallery fallback, and owner policy review. A production-browser check rendered the WebGL gallery and verified the guide at 320 px. Public Atlantic fixtures validate the native envelope's signing digest, transaction hash, and sender.
 
@@ -32,6 +33,6 @@ An earlier coverage run timed out in the pending-queue fixture while the build c
 | MongoDB persistence | Implemented and verified on Atlas | Sign-in, session durability, topology validation, and multi-client reads. |
 | Sponsor console and indexer | Implemented and tested | Historical settlement, canonical ordering, external sponsor isolation, ambiguous settlement, and resumption after a worker deadline tested with fixtures. |
 | WelcomeSponsor pilot, A/B/C boundaries and B control | Pending live verification | The project sponsor vault is empty. The campaign provides assigned A/B/C accounts with access to a funded pool for qualifying boundary evidence. |
-| Vercel deployment | Public frontend deployed | The public landing page, judge demo, and sponsor console returned HTTP 200. [Pharos Welcome](https://pharos-welcome.vercel.app) |
+| Vercel deployment | Public frontend deployed and verified | The landing page, judge demo, and sponsor console returned HTTP 200. The hosted `/api/config` returned `503 storage_unavailable` while Atlas access was pending. [Pharos Welcome](https://pharos-welcome.vercel.app) |
 
 The initial 0.01 PHRS grant funded ordinary contract deployment and setup. The three deployment transactions consumed 0.002502432 PHRS and the four configuration transactions consumed 0.000217932 PHRS. At finalized block 34,217,946, the owner held 0.007279636 PHRS, the registry cap was 1 gwei, and the vault was empty. The WelcomeSponsor deposit and live pilot, two boundary receipts, and Account B control remain outstanding. [Finalized block](https://atlantic.pharosscan.xyz/block/34217946) · [Deployment evidence](evidence/atlantic-deployments.json)
