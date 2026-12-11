@@ -2,12 +2,10 @@
 
 import { ArrowDown, ArrowRight, ArrowUpRight, ChevronDown, Menu, Wallet, Waves, X } from "lucide-react";
 import Link from "next/link";
-import { useRouter } from "next/navigation";
 import { useRef, useState, type ReactNode } from "react";
 import { ATLANTIC_EXPLORER } from "../lib/network";
 import { useOnboarding } from "./use-onboarding";
 import { useWelcomeScroll } from "./use-welcome-scroll";
-import { WalletDialog } from "./wallet-dialog";
 import { useWallet } from "./wallet-provider";
 import { WalletSummary } from "./wallet-summary";
 import { WelcomeActions } from "./welcome-actions";
@@ -93,19 +91,12 @@ export function WelcomeLanding() {
   const { wallet, config } = useWallet();
   const showPlayground = config?.sponsorshipMode === "faucet-warmup" && !!config.playground;
   const check = useOnboarding();
-  const router = useRouter();
   const landing = useRef<HTMLDivElement>(null);
   const stage = useRef<HTMLDivElement>(null);
   const story = useRef<HTMLElement>(null);
   const actions = useRef<HTMLElement>(null);
-  const [walletOpen, setWalletOpen] = useState(false);
   const [mediaFallback, setMediaFallback] = useState(false);
   const nextSection = useWelcomeScroll(landing, story, actions);
-
-  function start() {
-    if (wallet) router.push("/demo");
-    else setWalletOpen(true);
-  }
 
   return (
     <div ref={landing} className={styles.landing} data-scrolled="false" data-at-end="false">
@@ -114,9 +105,9 @@ export function WelcomeLanding() {
       <header className={styles.topbar}>
         <nav className={styles.topnav} aria-label="Main navigation">
           <div className={styles.topLeft}>
-            <button type="button" className={styles.pill + " " + styles.topAction} onClick={start}>
-              <ActionPill icon={<Wallet size={16} />}>{wallet ? "Continue onboarding" : "Connect wallet"}</ActionPill>
-            </button>
+            <Link className={styles.pill + " " + styles.topAction} href="/demo">
+              <ActionPill icon={<Wallet size={16} />}>{wallet ? "Continue onboarding" : "Start onboarding"}</ActionPill>
+            </Link>
             <a href="#top" className={styles.miniBrand} aria-label="Pharos Welcome, back to top">Pharos<span> Welcome</span></a>
           </div>
           <span className={styles.topLabel}>Atlantic Testnet</span>
@@ -141,8 +132,8 @@ export function WelcomeLanding() {
             <div className={styles.heroCopy}>
               <p className={styles.promise}>Get started on Pharos without needing gas tokens.</p>
               <p className={styles.heroDetails}>{showPlayground
-                ? "Connect a test wallet, register on Atlantic and run a sponsored contract test."
-                : "Connect a test wallet and check which actions the sponsor can cover."}</p>
+                ? "Create a test wallet, register on Atlantic and run a sponsored contract test."
+                : "Set up a test wallet and check which actions the sponsor can cover."}</p>
               <Link href="/demo" className={styles.mobileDemo}>Demo <ArrowUpRight size={15} aria-hidden="true" /></Link>
             </div>
             <a className={styles.chainTag} href={ATLANTIC_EXPLORER} target="_blank" rel="noreferrer">
@@ -183,13 +174,12 @@ export function WelcomeLanding() {
       <section ref={actions} className={styles.actions} id="onboarding" aria-labelledby="onboarding-heading">
         <WelcomeActions showPlayground={showPlayground} />
         <div className={styles.walletStrip}>
-          <WalletSummary check={check} horizontal />
-          <Link className="button button-primary" href="/demo">{wallet ? "Continue onboarding" : "Open live onboarding"} <ArrowRight size={17} aria-hidden="true" /></Link>
+          {wallet && <WalletSummary check={check} horizontal />}
+          <Link className="button button-primary" href="/demo#guide-current">{wallet ? "Continue onboarding" : "Open live onboarding"} <ArrowRight size={17} aria-hidden="true" /></Link>
         </div>
       </section>
       </main>
       <WelcomeFooter />
-      <WalletDialog open={walletOpen} onClose={() => setWalletOpen(false)} />
     </div>
   );
 }

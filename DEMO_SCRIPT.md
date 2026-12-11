@@ -1,20 +1,19 @@
 # Judge demonstration
 
-Open Pharos Welcome and select **Demo** in the header. **First actions** opens shortcuts for each step. In **Campaign warmup**, signing in with your wallet opens the public registration flow. **Test contract** appears when the companion contract is configured. [Pharos Welcome](https://pharos-welcome.vercel.app) · [Demo](https://pharos-welcome.vercel.app/demo) · [Companion setup](DEPLOYMENT.md#deploy-the-playground-companion)
+Open **Start onboarding** on Pharos Welcome. The Guide shows the next action for your wallet and advances after it reads the confirmed state from Atlantic. [Pharos Welcome](https://pharos-welcome.vercel.app) · [Demo](https://pharos-welcome.vercel.app/demo)
 
 | Step | What to do | What to verify |
 | --- | --- | --- |
-| Connect | In the Guide, create a browser test wallet or unlock an encrypted Ethereum JSON keystore for Atlantic. If you connected a wallet extension to check its balance, choose **Use a signing wallet** in Register. | The Guide shows **Connected** and identifies the type of wallet. |
-| Prepare | If your wallet is fresh, select **Request activation**. After the grant confirms, select **Sign activation transfer** to return the unused PHRS. An already-active wallet goes straight to registration. | After the return, a fresh wallet is active with 0 PHRS. Already-active wallets can proceed at their current balance. |
-| Register | Select **Sign and register**. Open **View registration receipt** to follow the pending transaction. | The app shows the submitted hash and waits for a finalized receipt. Reconnect the same wallet to recover its pending record. |
-| Test contract | After registration confirms, select **Sign and run test** to call `runTest()`. Use **View test receipt** to follow the transaction. | The counter increases only after a successful test. After **3 of 3 successful tests**, the Guide disables the action. |
-| Verify | Open the registration and test receipts in Atlantic Explorer. | Each successful native `0x53` receipt identifies your wallet and the expected `Registered` or `TestRun` event. Check the Guide for the reconciled FaucetSponsor fee. |
+| Wallet | Select **Create test wallet** and choose a password for the encrypted backup. The Guide connects the newly generated wallet automatically. Use **Other wallet options** to unlock your own previous backup. | The Guide advances to **Join sponsorship**. **Wallet details** shows the address, network, and balance. |
+| Join sponsorship | For a fresh wallet, select **Request activation**, then **Sign activation transfer** to return the unused PHRS. Select **Sign and register** to add the wallet to the app’s on-chain registry. | After activation and return, a fresh wallet has 0 PHRS. The Guide waits for registration to confirm before offering the test. Already-active wallets go straight to registration. |
+| Run a test | Select **Sign and run test**. | The pending test opens the **Receipt** step. The on-chain counter increases after a successful `runTest()`. |
+| Receipt | Check the status, fee payer, and remaining tests. Use **View test receipt** to open the Atlantic Explorer link. | The successful native `0x53` receipt identifies the wallet and its `TestRun` event. The Guide shows the reconciled FaucetSponsor fee when verified. |
 
-FaucetSponsor covers one registration per eligible wallet. After confirmation, the Guide shows **0 of 1 registrations** under **Registrations remaining**. An already-registered wallet can start at **Test contract**. If the operator's available PHRS for new grants runs out, use an already-active wallet.
+FaucetSponsor can cover one registration and up to three successful test calls per eligible wallet. A finished test offers another run while allowance remains. Open **Wallet activity** to find the registration receipt or retry the wallet’s status check. Use **Verified example** to inspect a previously confirmed registration.
 
 In the private WelcomeSponsor demo, enter your invite when prompted. Eligible wallets can also claim a welcome badge once the WelcomeSponsor vault is funded.
 
-Use **Explore** to visit the four guide stops in the room. **View step** returns you to the controls for that stage.
+Use **Explore** to visit the stops in the room. **Continue in Guide** returns you to your wallet’s current action.
 
 As the sponsor owner, open `/admin` and sign in with your Atlantic wallet. View WelcomeSponsor wallet usage, vault and verified charges. The finalized block and index position show how far the spending history has caught up. Select **Check transaction status** to recheck a delayed policy receipt.
 

@@ -33,7 +33,7 @@ test("the gallery keeps its controls when WebGL is unavailable", async ({ page }
   await expect(gallery.getByRole("heading", { name: "Prepare" })).toBeVisible();
 });
 
-test("reduced motion shows the poster and can jump to a guide step", async ({ page }) => {
+test("reduced motion shows the poster and can return to the available Guide step", async ({ page }) => {
   await page.emulateMedia({ reducedMotion: "reduce" });
   await page.setViewportSize({ width: 390, height: 844 });
   await page.goto("/demo");
@@ -46,8 +46,8 @@ test("reduced motion shows the poster and can jump to a guide step", async ({ pa
 
   await gallery.getByRole("button", { name: "Previous stop" }).click();
   await expect(gallery.getByRole("heading", { name: "Verify" })).toBeVisible();
-  await gallery.getByRole("button", { name: "View step" }).click();
+  await gallery.getByRole("button", { name: "Continue in Guide" }).click();
 
   await expect(page.getByRole("tab", { name: "Guide" })).toHaveAttribute("aria-selected", "true");
-  await expect(page.getByRole("heading", { name: "Verify", exact: true })).toBeFocused();
+  await expect(page.getByRole("heading", { name: "Create your test wallet", exact: true })).toBeFocused();
 });

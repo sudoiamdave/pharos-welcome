@@ -37,14 +37,15 @@ function makeFixture() {
   return { privateKey, address, config, status };
 }
 
-async function mockAuth(page: Page, address: Address) {
+async function mockAuth(page: Page, address: Address | (() => Address | undefined)) {
+  const expectedAddress = () => typeof address === "function" ? address() : address;
   await page.route("**/api/auth/challenge", async (route) => {
-    expect(route.request().postDataJSON().address).toBe(address);
+    expect(route.request().postDataJSON().address).toBe(expectedAddress());
     await route.fulfill({ json: { message } });
   });
   await page.route("**/api/auth/session", async (route) => {
     const { signature } = route.request().postDataJSON();
-    expect(await recoverMessageAddress({ message, signature })).toBe(address);
+    expect(await recoverMessageAddress({ message, signature })).toBe(expectedAddress());
     await route.fulfill({ json: { ok: true } });
   });
   await page.route("**/api/auth/logout", (route) => route.fulfill({ json: { ok: true } }));
@@ -55,7 +56,7 @@ async function connectKeyfile(page: Page, fixture: ReturnType<typeof makeFixture
     scrypt: { N: 1024, r: 8, p: 1 },
   });
   await page.goto("/demo");
-  await page.getByRole("button", { name: "Connect wallet", exact: true }).first().click();
+  await page.getByRole("button", { name: "Other wallet options" }).click();
   let dialog = page.getByRole("dialog", { name: "Connect your wallet" });
   await dialog.getByRole("button", { name: /Use saved test wallet/ }).click();
   dialog = page.getByRole("dialog", { name: "Use saved test wallet" });
@@ -67,6 +68,14 @@ async function connectKeyfile(page: Page, fixture: ReturnType<typeof makeFixture
   await dialog.getByLabel("Keyfile password").fill(password);
   await dialog.getByRole("button", { name: "Connect testnet wallet" }).click();
   await expect(dialog).toBeHidden();
+}
+
+function currentStep(page: Page) {
+  return page.getByRole("tabpanel", { name: "Guide" }).locator('[aria-current="step"]');
+}
+
+async function openWalletDetails(page: Page) {
+  await page.getByText("Wallet details", { exact: true }).click();
 }
 
 test("a preactivated keyfile signs a native envelope and shows confirmation only after a receipt", async ({ page }) => {
@@ -113,13 +122,14 @@ test("a preactivated keyfile signs a native envelope and shows confirmation only
   });
 
   await connectKeyfile(page, fixture);
-  await expect(page.getByRole("tabpanel", { name: "Guide" }).getByText("0 PHRS", { exact: true })).toBeVisible();
+  await openWalletDetails(page);
+  await expect(page.getByRole("region", { name: "Your wallet", exact: true }).getByText("0 PHRS", { exact: true })).toBeVisible();
   await page.getByRole("button", { name: "Sign and register" }).click();
   await expect(page.getByRole("alert").filter({ hasText: "The sponsor cannot cover this action." })).toBeVisible();
   expect(record).toBeUndefined();
   allowQuote = true;
   await page.getByRole("button", { name: "Sign and register" }).click();
-  await expect(page.getByRole("cell", { name: "Pending" })).toBeVisible();
+  await expect(page.getByRole("region", { name: "Confirming your registration" }).getByText("Pending", { exact: true })).toBeVisible();
   await expect(page.getByText("Sponsored transaction confirmed", { exact: true })).toBeHidden();
   const receiptButton = page.getByRole("button", { name: "View registration receipt" });
   await receiptButton.click();
@@ -131,7 +141,7 @@ test("a preactivated keyfile signs a native envelope and shows confirmation only
   await expect(receipt).toBeHidden();
   await expect(receiptButton).toBeFocused();
   finalized = true;
-  await page.getByRole("button", { name: "Refresh transactions" }).click();
+  await page.getByRole("button", { name: "Check transaction status" }).click();
   await expect(page.getByText("Sponsored transaction confirmed", { exact: true })).toBeVisible();
   await receiptButton.click();
   await expect(receipt.getByText("Sponsor", { exact: true })).toBeVisible();
@@ -141,7 +151,7 @@ test("a preactivated keyfile signs a native envelope and shows confirmation only
   await expect(page.getByText("1 of 2 actions", { exact: true })).toBeVisible();
   await page.getByRole("button", { name: "Disconnect" }).click();
   await expect(page.getByText("Sponsored transaction confirmed", { exact: true })).toBeHidden();
-  await expect(page.getByText("No transactions yet", { exact: true })).toBeVisible();
+  await expect(currentStep(page)).toHaveText(/Wallet/);
 });
 
 test("campaign warmup signs for FaucetSponsor and shows the verified payer and used registration", async ({ page }) => {
@@ -184,25 +194,30 @@ test("campaign warmup signs for FaucetSponsor and shows the verified payer and u
   });
 
   await connectKeyfile(page, fixture);
-  await expect(page.getByText("Campaign warmup", { exact: true })).toBeVisible({ timeout: 5_000 });
+  await openWalletDetails(page);
   await expect(page.getByText("1 of 1 registrations", { exact: true })).toBeVisible();
   await page.getByRole("button", { name: "Sign and register" }).click();
-  await expect(page.getByRole("cell", { name: "Pending" })).toBeVisible();
+  await expect(page.getByRole("region", { name: "Confirming your registration" }).getByText("Pending", { exact: true })).toBeVisible();
   finalized = true;
-  await page.getByRole("button", { name: "Refresh transactions" }).click();
+  await page.getByRole("button", { name: "Check transaction status" }).click();
   await expect(page.getByText("Sponsored transaction confirmed", { exact: true })).toBeVisible();
   await expect(page.getByText("0 of 1 registrations", { exact: true })).toBeVisible();
-  await expect(page.getByRole("button", { name: "Sign and claim badge" })).toBeDisabled();
+  await expect(page.getByRole("button", { name: "Sign and claim badge" })).toHaveCount(0);
   await page.getByRole("button", { name: "View registration receipt" }).click();
   await expect(page.getByRole("dialog").getByText("FaucetSponsor", { exact: true })).toBeVisible();
 });
 
-test("confirmed registration unlocks a separate FaucetSponsor-paid contract test", async ({ page }) => {
+test("a new visitor creates a wallet and advances through activation, registration, and a sponsored test", async ({ page }) => {
   const fixture = makeFixture();
   const playground = privateKeyToAccount(generatePrivateKey()).address;
   const config = { ...fixture.config, playground, sponsorshipMode: "faucet-warmup", sponsorshipPayer: FAUCET_SPONSOR };
   const registrationData = encodeFunctionData({ abi: onboardingAbi, functionName: "register" });
   const testData = "0x82fe1c9b";
+  const price = 1_000_000_000n;
+  const grant = 1_000_000_000_000_000n;
+  const sweep = { to: config.funder!, valueWei: (grant - price * 21_000n).toString(), gas: "21000", priceWei: String(price), nonce: 0 };
+  let visitor: Address | undefined;
+  let activation: "fresh" | "funded" | "complete" = "fresh";
   let history: TransactionRecord[] = [];
   let registered = false;
   let testCount = 0;
@@ -215,23 +230,43 @@ test("confirmed registration unlocks a separate FaucetSponsor-paid contract test
   }
 
   await page.route("**/api/config", (route) => route.fulfill({ json: config }));
-  await page.route("**/api/wallet?**", (route) => route.fulfill({ json: {
-    ...fixture.status, sponsorshipMode: "faucet-warmup", limit: 1, remaining: registered ? 0 : 1, used: registered ? 1 : 0,
-    registered, eligibility: testCount === 3 ? "exhausted" : "eligible",
-    playground: registered ? { used: testCount, limit: 3, remaining: 3 - testCount } : undefined,
-    actions: [
-      { id: "register", eligible: !registered },
-      { id: "runTest", eligible: registered && testCount < 3 },
-      { id: "claimBadge", eligible: false, reason: "Badge claims require WelcomeSponsor." },
-    ],
-    history,
-  } }));
-  await mockAuth(page, fixture.address);
+  await page.route("**/api/wallet?**", (route) => {
+    const address = new URL(route.request().url()).searchParams.get("address") as Address;
+    visitor ??= address;
+    expect(address).toBe(visitor);
+    expect(address).not.toBe(fixture.address);
+    return route.fulfill({ json: {
+      ...fixture.status, address, sponsorshipMode: "faucet-warmup",
+      active: activation !== "fresh", balanceWei: activation === "funded" ? String(grant) : "0",
+      activation: activation === "funded" ? { phase: "sweep", sweep } : activation === "complete" ? { phase: "complete" } : undefined,
+      limit: Number(activation === "complete"), remaining: Number(activation === "complete" && !registered), used: Number(registered),
+      registered, eligibility: activation !== "complete" ? "activation-required" : testCount === 3 ? "exhausted" : "eligible",
+      playground: registered ? { used: testCount, limit: 3, remaining: 3 - testCount } : undefined,
+      actions: [
+        { id: "register", eligible: activation === "complete" && !registered },
+        { id: "runTest", eligible: registered && testCount < 3 },
+      ],
+      history,
+    } });
+  });
+  await mockAuth(page, () => visitor);
+  await page.route("**/api/enroll", async (route) => {
+    expect(route.request().postDataJSON()).toEqual({});
+    activation = "funded";
+    await route.fulfill({ json: { ok: true } });
+  });
+  await page.route("**/api/activation/sweep", async (route) => {
+    const { raw: serializedTransaction } = route.request().postDataJSON() as { raw: `0x02${string}` };
+    expect(await recoverTransactionAddress({ serializedTransaction })).toBe(visitor);
+    expect(parseTransaction(serializedTransaction)).toMatchObject({ chainId, value: BigInt(sweep.valueWei), gas: 21_000n });
+    activation = "complete";
+    await route.fulfill({ json: { ok: true } });
+  });
   await page.route("**/api/sponsor/prepare", async (route) => {
     expect(route.request().postDataJSON().action).toBe(registered ? "runTest" : "register");
     await route.fulfill({ json: {
       transaction: {
-        chainId, nonce: String(history.length), maxPriorityFeePerGas: "0", maxFeePerGas: "1000000000", gasLimit: "100000",
+        chainId, nonce: String(history.length + 1), maxPriorityFeePerGas: "0", maxFeePerGas: "1000000000", gasLimit: "100000",
         to: registered && !wrongTarget ? playground : config.onboarding,
         value: "0", data: registered ? testData : registrationData, payer: FAUCET_SPONSOR, payerData: "0x",
       },
@@ -240,7 +275,7 @@ test("confirmed registration unlocks a separate FaucetSponsor-paid contract test
   });
   await page.route("**/api/sponsor/broadcast", async (route) => {
     const { fields, sender, hash } = await decodeSignedSponsoredTransaction(route.request().postDataJSON().raw as Hex);
-    expect(sender).toBe(fixture.address);
+    expect(sender).toBe(visitor);
     expect(fields).toMatchObject({
       chainId, to: (registered ? playground : config.onboarding!).toLowerCase(),
       data: registered ? testData : registrationData, value: 0n, payer: FAUCET_SPONSOR, payerData: "0x",
@@ -253,21 +288,42 @@ test("confirmed registration unlocks a separate FaucetSponsor-paid contract test
   });
 
   await page.setViewportSize({ width: 320, height: 780 });
-  await connectKeyfile(page, fixture);
-  const testStep = page.getByRole("region", { name: "Test contract" });
-  const runTest = testStep.getByRole("button", { name: "Sign and run test" });
-  const refresh = page.getByRole("button", { name: "Refresh transactions" });
-  await expect(runTest).toBeDisabled({ timeout: 8_000 });
+  await page.goto("/demo");
+  const guide = page.getByRole("tabpanel", { name: "Guide" });
+  const register = guide.getByRole("button", { name: "Sign and register" });
+  const runTest = guide.getByRole("button", { name: "Sign and run test" });
+  const refresh = guide.getByRole("button", { name: "Check transaction status" });
+  await expect(register).toHaveCount(0);
+  await expect(runTest).toHaveCount(0);
+  await guide.getByRole("button", { name: "Create test wallet", exact: true }).click({ timeout: 5_000 });
+  const create = page.getByRole("dialog", { name: "Create test wallet" });
+  await expect(create.locator('input[type="file"]')).toHaveCount(0);
+  await create.getByLabel("Backup password").fill(password);
+  await create.getByLabel("Confirm password").fill(password);
+  const backupReady = page.waitForEvent("download");
+  await create.getByRole("button", { name: "Create wallet and download backup" }).click();
+  expect((await backupReady).suggestedFilename()).toMatch(/^pharos-atlantic-.*\.json$/);
+  await expect(currentStep(page)).toHaveText(/Join sponsorship/);
+  await expect(guide.getByRole("region", { name: "Your wallet", exact: true })).toBeHidden();
+  await expect(guide.getByLabel("Invite code")).toHaveCount(0);
+  await expect(register).toHaveCount(0);
+  await guide.getByRole("button", { name: "Request activation" }).click();
+  await expect(guide.getByRole("heading", { name: "Finish activating your wallet" })).toBeFocused();
+  await guide.getByRole("button", { name: "Sign activation transfer" }).click();
+  await expect(guide.getByRole("heading", { name: "Register your wallet" })).toBeFocused();
+  await expect(register).toBeEnabled();
   expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(320);
-  await page.getByRole("button", { name: "Sign and register" }).click();
-  await expect(page.getByRole("cell", { name: "Pending" })).toBeVisible();
-  await expect(runTest).toBeDisabled();
+  await register.click();
+  await expect(guide.getByRole("region", { name: "Confirming your registration" }).getByText("Pending", { exact: true })).toBeVisible();
+  await expect(currentStep(page)).toHaveText(/Join sponsorship/);
+  await expect(runTest).toHaveCount(0);
 
   registered = true;
   settle("confirmed");
   await refresh.click();
   await expect(runTest).toBeEnabled();
-  await expect(testStep.getByText("0 of 3 successful tests")).toBeVisible();
+  await expect(guide.getByText("3 sponsored tests remaining")).toBeVisible();
+  await expect(register).toHaveCount(0);
   wrongTarget = true;
   await runTest.click();
   await expect(page.getByRole("tabpanel", { name: "Guide" }).getByRole("alert")).toBeVisible();
@@ -275,14 +331,15 @@ test("confirmed registration unlocks a separate FaucetSponsor-paid contract test
   wrongTarget = false;
 
   await runTest.click();
-  await expect(page.getByRole("cell", { name: "Pending" })).toBeVisible();
-  await expect(runTest).toBeDisabled();
-  await expect(testStep.getByText("0 of 3 successful tests")).toBeVisible();
+  const testReceipt = guide.getByRole("region", { name: "Your test receipt" });
+  await expect(testReceipt.getByText("Pending", { exact: true })).toBeVisible();
+  await expect(currentStep(page)).toHaveText(/Receipt/);
+  await expect(runTest).toHaveCount(0);
   await expect(page.getByText("Sponsored transaction confirmed", { exact: true })).toBeHidden();
   testCount = 1;
   settle("confirmed");
   await refresh.click();
-  await expect(testStep.getByText("1 of 3 successful tests")).toBeVisible();
+  await expect(guide.getByText("2 sponsored tests remaining")).toBeVisible();
   await expect(page.getByText("Sponsored transaction confirmed", { exact: true })).toBeVisible();
   const receiptButton = page.getByRole("button", { name: "View test receipt" });
   await receiptButton.click();
@@ -292,28 +349,24 @@ test("confirmed registration unlocks a separate FaucetSponsor-paid contract test
   await expect(receipt.getByRole("link", { name: /Open in Atlantic Explorer/i })).toHaveAttribute("href", `${ATLANTIC_EXPLORER}/tx/${history[0].hash}`);
   await page.keyboard.press("Escape");
 
-  await runTest.click();
-  await expect(page.getByRole("cell", { name: "Pending" })).toBeVisible();
+  await guide.getByRole("button", { name: "Sign and run another test" }).click();
+  await expect(testReceipt.getByText("Pending", { exact: true })).toBeVisible();
   settle("failed");
   await refresh.click();
-  await expect(page.getByRole("cell", { name: "Failed" })).toBeVisible();
+  await expect(testReceipt.getByText("Failed", { exact: true })).toBeVisible();
   await expect(page.getByText("Sponsored transaction confirmed", { exact: true })).toBeHidden();
-  await expect(testStep.getByText("1 of 3 successful tests")).toBeVisible();
-  await expect(runTest).toBeEnabled();
+  await expect(guide.getByText("2 sponsored tests remaining")).toBeVisible();
+  await expect(guide.getByRole("button", { name: "Retry sponsored test" })).toBeEnabled();
   await receiptButton.click();
   await expect(receipt.getByText("Failed", { exact: true })).toBeVisible();
   await expect(receipt.getByText("FaucetSponsor", { exact: true })).toBeVisible();
   await page.keyboard.press("Escape");
 
   testCount = 3;
-  await refresh.click();
-  await expect(testStep.getByText("3 of 3 successful tests")).toBeVisible();
-  await expect(runTest).toBeDisabled();
-
-  await page.goto("/#onboarding", { waitUntil: "domcontentloaded" });
-  await page.getByRole("link", { name: "Run a contract test" }).click();
-  await expect(page).toHaveURL(/\/demo#guide-test$/);
-  await expect(testStep.getByRole("heading")).toBeFocused();
+  await guide.getByText("Wallet activity", { exact: true }).click();
+  await guide.getByRole("button", { name: "Refresh transactions" }).click();
+  await expect(guide.getByText("All 3 sponsored tests used")).toBeVisible();
+  await expect(guide.getByRole("button", { name: "Retry sponsored test" })).toHaveCount(0);
 });
 
 for (const { name, warmup, invite } of [
@@ -359,20 +412,16 @@ for (const { name, warmup, invite } of [
 
   await connectKeyfile(page, fixture);
   const activation = page.getByRole("button", { name: "Request activation" });
-  if (invite) await page.getByLabel("Invite code").fill(invite);
-  await expect(activation).toBeEnabled({ timeout: 8_000 });
-  if (!invite) {
-    await expect(page.getByLabel("Invite code")).toHaveCount(0);
-    await expect(page.getByRole("heading", { name: "Connected", exact: true })).toBeVisible();
-    await expect(page.getByRole("region", { name: "Your wallet" })).toContainText("Available after activation");
+  if (invite) {
+    await page.getByLabel("Invite code").fill(invite);
+  } else {
+    await openWalletDetails(page);
+    await expect(page.getByRole("region", { name: "Your wallet", exact: true })).toContainText("Available after activation");
     await expect(page.getByRole("button", { name: "Sign and register" })).toHaveCount(0);
-    await page.getByRole("button", { name: "Continue to activation" }).click();
-    await expect(page.getByRole("heading", { name: "Prepare", exact: true })).toBeFocused();
   }
+  await expect(activation).toBeEnabled({ timeout: 8_000 });
   await activation.click();
-  await expect(page.getByText("0.01 PHRS", { exact: true })).toBeVisible();
   await page.getByRole("button", { name: "Sign activation transfer" }).click();
-  await expect(page.getByRole("tabpanel", { name: "Guide" }).getByText("0 PHRS", { exact: true })).toBeVisible();
   await expect(page.getByRole("button", { name: "Sign and register" })).toBeEnabled();
 });
 
@@ -391,7 +440,7 @@ test("public onboarding explains when activation funding is unavailable", async 
   } }));
 
   await connectKeyfile(page, fixture);
-  await expect(page.getByRole("region", { name: "Prepare" }).getByText(reason, { exact: true })).toBeVisible({ timeout: 8_000 });
+  await expect(page.getByRole("region", { name: "Register your wallet" }).getByText(reason, { exact: true })).toBeVisible({ timeout: 8_000 });
   await expect(page.getByRole("button", { name: "Request activation" })).toHaveCount(0);
 });
 
@@ -426,7 +475,7 @@ test("leaving the Guide cancels a registration that is still waiting for a quote
   expect(await attemptedBroadcast).toBeUndefined();
 });
 
-test("marks an extension connected and offers a signing wallet for public registration", async ({ page }) => {
+test("an extension can inspect its balance and the Guide keeps its signing-wallet step available", async ({ page }) => {
   const fixture = makeFixture();
   const extension = privateKeyToAccount(generatePrivateKey()).address;
   const config = { ...fixture.config, sponsorshipMode: "faucet-warmup", sponsorshipPayer: FAUCET_SPONSOR };
@@ -458,31 +507,24 @@ test("marks an extension connected and offers a signing wallet for public regist
       actions: [{ id: "register", eligible: active }],
     } });
   });
-  await page.goto("/", { waitUntil: "domcontentloaded" });
-  await page.getByRole("button", { name: "Connect wallet", exact: true }).first().click();
+  await page.goto("/demo", { waitUntil: "domcontentloaded" });
+  const optionsButton = page.getByRole("button", { name: "Other wallet options" });
+  await optionsButton.click();
   await page.getByRole("button", { name: /View a browser wallet/ }).click();
+  await expect(page.getByRole("heading", { name: "Use a test wallet to continue" })).toBeFocused();
+  await openWalletDetails(page);
   await expect(page.getByText("Wrong network", { exact: true })).toBeVisible();
   expect(walletReads).toBe(0);
   await page.getByRole("button", { name: "Switch to Atlantic" }).click();
-  await expect(page.getByText("0 PHRS", { exact: true })).toBeVisible();
+  await expect(page.getByRole("region", { name: "Your wallet", exact: true }).getByText("0 PHRS", { exact: true })).toBeVisible();
   await page.setViewportSize({ width: 320, height: 780 });
-  await page.getByRole("link", { name: "Continue onboarding", exact: true }).click();
-  const connection = page.getByRole("region", { name: "Connected", exact: true });
-  await expect(connection).toContainText("Wallet extension · View only");
-  const connectedStep = page.getByRole("navigation", { name: "Onboarding steps" }).getByRole("button", { name: /Connected/ });
-  await expect(connectedStep).toHaveAttribute("data-complete", "true");
-  expect(await connectedStep.evaluate(async (button) => {
-    await document.fonts.ready;
-    const { left, right } = button.getBoundingClientRect();
-    return Array.from(button.querySelectorAll(":scope > span:not(.visually-hidden)")).every((part) => {
-      const bounds = part.getBoundingClientRect();
-      return bounds.left >= left && bounds.right <= right;
-    });
-  })).toBe(true);
-  await expect(page.getByRole("region", { name: "Your wallet" })).toContainText("Available after activation");
+  await expect(page.getByRole("region", { name: "Use a test wallet to continue" })).toContainText("Your extension is connected for viewing.");
+  await expect(currentStep(page)).toHaveText(/Wallet/);
+  await expect(page.getByRole("region", { name: "Your wallet", exact: true })).toContainText("Available after activation");
   expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(320);
   await expect(page.getByRole("button", { name: "Sign and register" })).toHaveCount(0);
-  await page.getByRole("button", { name: "Use a signing wallet" }).click();
+  await expect(page.getByRole("button", { name: "Create test wallet", exact: true })).toBeEnabled();
+  await optionsButton.click();
   const options = page.getByRole("dialog", { name: "Connect your wallet" });
   await expect(options.getByRole("button", { name: /Create test wallet/ })).toBeVisible();
   await expect(options.getByRole("button", { name: /View a browser wallet/ })).toHaveCount(0);
@@ -494,8 +536,7 @@ test("marks an extension connected and offers a signing wallet for public regist
   await keyfile.getByLabel("Encrypted JSON keyfile").setInputFiles({ name: "test-wallet.json", mimeType: "application/json", buffer: Buffer.from(json) });
   await keyfile.getByLabel("Keyfile password").fill(password);
   await keyfile.getByRole("button", { name: "Connect testnet wallet" }).click();
-  await expect(connection).toContainText("Atlantic signing wallet");
-  await expect(connection.getByRole("heading")).toBeFocused();
+  await expect(currentStep(page)).toHaveText(/Join sponsorship/);
   await expect(page.getByRole("button", { name: "Sign and register" })).toBeEnabled();
 });
 
@@ -514,13 +555,14 @@ test("reconnecting restores a pending registration and keeps a failed receipt ou
   await page.route("**/api/wallet?**", (route) => route.fulfill({ json: { ...fixture.status, history } }));
 
   await connectKeyfile(page, fixture);
-  const currentStep = page.getByRole("tabpanel", { name: "Guide" }).locator('[aria-current="step"]');
-  await expect(currentStep).toHaveText(/Register/, { timeout: 4_000 });
+  await expect(currentStep(page)).toHaveText(/Join sponsorship/, { timeout: 4_000 });
   await expect(page.getByText("Sponsored transaction confirmed", { exact: true })).toBeHidden();
 
   history = [unrelated, registration];
   await connectKeyfile(page, fixture);
-  await expect(currentStep).toHaveText(/Verify/);
+  await expect(currentStep(page)).toHaveText(/Join sponsorship/);
+  await expect(page.getByRole("heading", { name: "Confirming your registration" })).toBeVisible();
+  await expect(page.getByRole("button", { name: "Sign and register" })).toHaveCount(0);
   await page.getByRole("button", { name: "View registration receipt" }).click();
   const receipt = page.getByRole("dialog", { name: "Transaction receipt" });
   await expect(receipt.getByText(registration.hash, { exact: true })).toBeVisible();
@@ -528,8 +570,8 @@ test("reconnecting restores a pending registration and keeps a failed receipt ou
   await page.keyboard.press("Escape");
 
   history = [{ ...registration, status: "failed", payer: "sponsor", feeWei: "32000000000000", blockNumber: "4" }, unrelated];
-  await page.getByRole("button", { name: "Refresh transactions" }).click();
-  await expect(currentStep).toHaveText(/Register/);
+  await page.getByRole("button", { name: "Check transaction status" }).click();
+  await expect(page.getByRole("button", { name: "Sign and register" })).toBeEnabled();
   await expect(page.getByText("Sponsored transaction confirmed", { exact: true })).toBeHidden();
   await page.getByRole("button", { name: "View registration receipt" }).click();
   await expect(receipt.getByText("Failed", { exact: true })).toBeVisible();

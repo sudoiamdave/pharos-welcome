@@ -1,5 +1,11 @@
 # Test report
 
+## Sequential Guide checks
+
+Playwright passed 26 tests. The new visitor journey at 320 px creates a fresh test wallet with an encrypted backup, then progresses through activation, on-chain registration, test submission, and receipt. API fixtures verify that the same new address signs the activation return and both native `0x53` envelopes. They exercise pending and failed receipts, a mismatched quote target, and exhausted test allowance. The recorded Atlantic run below provides chain evidence. [Browser test](e2e/wallet-flow.spec.ts)
+
+Vitest passed 77 tests against an isolated MongoDB replica set. V8 reported 89.92% line coverage and 83.53% branch coverage across the measured library and server modules. Foundry passed all 18 contract tests. The production build, TypeScript check, and npm audit also passed.
+
 ## Playground checks
 
 | Check | Result |

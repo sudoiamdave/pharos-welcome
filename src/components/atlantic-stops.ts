@@ -20,5 +20,3 @@ export const atlanticStops = [
     description: "Open your transaction in Atlantic Explorer and check your remaining allowance.",
   },
 ] as const;
-
-export type AtlanticStep = (typeof atlanticStops)[number]["id"];

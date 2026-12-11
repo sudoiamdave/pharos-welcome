@@ -33,17 +33,19 @@ function downloadKeyfile(json: string, address: string) {
   window.setTimeout(() => URL.revokeObjectURL(url), 5_000);
 }
 
-export function WalletDialog({ open, onClose, onConnected, signingOnly = false }: {
+export function WalletDialog({ open, onClose, onConnected, signingOnly = false, initialMode = "menu" }: {
   open: boolean;
   onClose(): void;
   onConnected?(): void;
   signingOnly?: boolean;
+  initialMode?: Mode;
 }) {
   const dialog = useRef<HTMLDialogElement>(null);
   const operation = useRef(0);
   const connectedOnClose = useRef(false);
   const { connectLocal, connectBrowser } = useWallet();
-  const [mode, setMode] = useState<Mode>("menu");
+  const [selectedMode, setMode] = useState<Mode>();
+  const mode = selectedMode ?? initialMode;
   const [password, setPassword] = useState("");
   const [repeat, setRepeat] = useState("");
   const [keyfile, setKeyfile] = useState<File | null>(null);
@@ -58,7 +60,7 @@ export function WalletDialog({ open, onClose, onConnected, signingOnly = false }
 
   const reset = () => {
     operation.current++;
-    setMode("menu");
+    setMode(undefined);
     setPassword("");
     setRepeat("");
     setKeyfile(null);
@@ -185,10 +187,10 @@ export function WalletDialog({ open, onClose, onConnected, signingOnly = false }
       ) : (
         <form className="dialog-form" onSubmit={submit}>
           <p className="muted">{mode === "create"
-            ? "Your wallet stays connected until you disconnect or reload. Keep the encrypted keyfile and its password to reconnect."
+            ? "Choose a backup password with at least 10 characters. We’ll download your encrypted backup and connect your new test wallet. Keep the backup and password to reconnect later."
             : "Choose a dedicated testnet keyfile. It opens locally in this browser."}</p>
           {mode === "keyfile" && <label>Encrypted JSON keyfile<input type="file" accept=".json,application/json" onChange={chooseFile} required /></label>}
-          <label>Keyfile password<input type="password" maxLength={128} minLength={mode === "create" ? 10 : 1} autoComplete={mode === "create" ? "new-password" : "current-password"} value={password} onChange={(event) => setPassword(event.target.value)} required /></label>
+          <label>{mode === "create" ? "Backup password" : "Keyfile password"}<input type="password" maxLength={128} minLength={mode === "create" ? 10 : 1} autoComplete={mode === "create" ? "new-password" : "current-password"} value={password} onChange={(event) => setPassword(event.target.value)} required /></label>
           {mode === "create" && <label>Confirm password<input type="password" maxLength={128} minLength={10} autoComplete="new-password" value={repeat} onChange={(event) => setRepeat(event.target.value)} required /></label>}
           <button className="button button-primary" type="submit" disabled={busy}>{busy ? "Opening wallet…" : mode === "create" ? "Create wallet and download backup" : "Connect testnet wallet"}</button>
         </form>

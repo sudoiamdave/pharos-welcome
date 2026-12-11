@@ -6,7 +6,8 @@ test("onboarding opens an accessible wallet menu and returns focus after dismiss
   await page.goto("/", { waitUntil: "domcontentloaded" });
   await expect(page.getByRole("heading", { name: "Pharos Welcome", exact: true })).toBeVisible();
   await expect(page.getByText("Get started on Pharos without needing gas tokens.", { exact: true })).toBeVisible();
-  const connect = page.getByRole("button", { name: "Connect wallet", exact: true }).first();
+  await page.getByRole("link", { name: "Start onboarding" }).click();
+  const connect = page.getByRole("button", { name: "Other wallet options" });
   await connect.click();
   const walletMenu = page.getByRole("dialog", { name: "Connect your wallet" });
   await expect(walletMenu.getByRole("button", { name: /Create test wallet/ })).toBeVisible();
@@ -17,18 +18,21 @@ test("onboarding opens an accessible wallet menu and returns focus after dismiss
   await expect(connect).toBeFocused();
 });
 
-test("the demo opens in Guide with Connect as the current step", async ({ page }) => {
+test("the demo opens in Guide with only the wallet step available", async ({ page }) => {
   await page.goto("/demo");
   await expect(page.getByRole("tab", { name: "Guide" })).toHaveAttribute("aria-selected", "true", { timeout: 3_000 });
-  await expect(page.getByRole("tabpanel", { name: "Guide" }).locator('[aria-current="step"]')).toHaveText(/Connect/);
+  await expect(page.getByRole("tabpanel", { name: "Guide" }).locator('[aria-current="step"]')).toHaveText(/Wallet/);
   await expect(page.getByRole("tabpanel", { name: "Explore" })).toBeHidden();
-  await expect(page.getByRole("button", { name: "Sign and register" })).toBeDisabled();
+  await expect(page.getByRole("button", { name: "Create test wallet", exact: true })).toBeVisible();
+  await expect(page.getByRole("button", { name: "Sign and register" })).toHaveCount(0);
 });
 
 test("the demo exposes the finalized FaucetSponsor registration on a narrow viewport", async ({ page }) => {
   await page.setViewportSize({ width: 320, height: 740 });
   await page.goto("/demo");
   const proof = page.getByRole("region", { name: "Finalized registration" });
+  await expect(proof).toBeHidden();
+  await page.getByText("Verified example", { exact: true }).click();
   await expect(proof).toBeVisible({ timeout: 4_000 });
   await expect(proof).toContainText("FaucetSponsor");
   await expect(proof.getByText("Balance before", { exact: true })).toBeVisible();

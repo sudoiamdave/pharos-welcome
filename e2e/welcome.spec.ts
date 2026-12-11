@@ -20,7 +20,7 @@ test("the landing menu moves to the onboarding story and restores focus on Escap
   await expect(page.getByRole("heading", { name: "Activate once." })).toBeFocused();
 });
 
-test("the mobile landing keeps the stage still and opens the requested live guide step", async ({ page }) => {
+test("the mobile landing keeps the stage still and opens the available Guide step", async ({ page }) => {
   await page.setViewportSize({ width: 390, height: 844 });
   await page.emulateMedia({ reducedMotion: "reduce" });
   const videos: string[] = [];
@@ -29,7 +29,7 @@ test("the mobile landing keeps the stage still and opens the requested live guid
 
   await expect(page.getByRole("heading", { name: "Pharos Welcome", exact: true })).toBeVisible();
   await expect(page.getByText("Get started on Pharos without needing gas tokens.", { exact: true })).toBeVisible();
-  await expect(page.getByRole("button", { name: "Connect wallet", exact: true })).toBeInViewport();
+  await expect(page.getByRole("link", { name: "Start onboarding", exact: true })).toBeInViewport();
   await expect(page.locator("main canvas")).toBeHidden();
   expect(videos).toEqual([]);
   expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(390);
@@ -37,8 +37,8 @@ test("the mobile landing keeps the stage still and opens the requested live guid
   await page.getByRole("button", { name: "Next section" }).click();
   await expect(page.getByRole("heading", { name: "Activate once." })).toBeInViewport();
   await page.getByRole("link", { name: "Prepare on Atlantic" }).click();
-  await expect(page).toHaveURL(/\/demo#guide-prepare$/);
-  await expect(page.getByRole("heading", { name: "Prepare", exact: true })).toBeFocused();
+  await expect(page).toHaveURL(/\/demo#guide-current$/);
+  await expect(page.getByRole("heading", { name: "Create your test wallet", exact: true })).toBeFocused();
 });
 
 test("the action track pages forward with keyboard controls", async ({ page }) => {

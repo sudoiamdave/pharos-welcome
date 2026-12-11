@@ -4,12 +4,12 @@ import { ArrowLeft, ArrowRight } from "lucide-react";
 import Image from "next/image";
 import { useEffect, useId, useRef, useState, type KeyboardEvent, type PointerEvent } from "react";
 import type { AtlanticScene } from "./atlantic-scene";
-import { atlanticStops, type AtlanticStep } from "./atlantic-stops";
+import { atlanticStops } from "./atlantic-stops";
 import styles from "./atlantic-explore.module.css";
 
 type Gesture = { id: number; x: number; y: number; horizontal: boolean };
 
-export function AtlanticExplore({ onViewStep }: { onViewStep(step: AtlanticStep): void }) {
+export function AtlanticExplore({ onOpenGuide }: { onOpenGuide(): void }) {
   const headingId = useId();
   const hintId = useId();
   const hostRef = useRef<HTMLDivElement>(null);
@@ -171,8 +171,8 @@ export function AtlanticExplore({ onViewStep }: { onViewStep(step: AtlanticStep)
           <button type="button" onClick={() => moveStop(1)} aria-label="Next stop">
             Next <ArrowRight size={17} aria-hidden="true" />
           </button>
-          <button className={styles.viewStep} type="button" onClick={() => onViewStep(stop.id)}>
-            View step <ArrowRight size={17} aria-hidden="true" />
+          <button className={styles.viewStep} type="button" onClick={onOpenGuide}>
+            Continue in Guide <ArrowRight size={17} aria-hidden="true" />
           </button>
         </div>
       </div>

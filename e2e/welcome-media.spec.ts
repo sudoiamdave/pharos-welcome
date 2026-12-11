@@ -34,5 +34,5 @@ test("the desktop landing stays usable when the scene sources fail", async ({ pa
   await expect(page.locator("[data-scene-state]")).toHaveAttribute("data-scene-state", "fallback");
   await expect(page.locator("img[data-welcome-still='hero']")).toHaveAttribute("src", heroStill);
   await expect(page.locator("img[data-welcome-still='story']")).toHaveAttribute("src", storyStill);
-  await expect(page.getByRole("button", { name: "Connect wallet", exact: true }).first()).toBeVisible();
+  await expect(page.getByRole("link", { name: "Start onboarding", exact: true })).toBeVisible();
 });

@@ -116,14 +116,15 @@ export function WelcomeActions({ showPlayground }: { showPlayground: boolean }) 
     delete event.currentTarget.dataset.dragging;
   }
 
+  const guide = "/demo#guide-current";
   const paths = [
-    { name: "Connect a wallet", kind: "Connect", href: "/demo#guide-connect" },
-    { name: "Prepare on Atlantic", kind: "Activate", href: "/demo#guide-prepare" },
-    { name: "Register on-chain", kind: "Register", href: "/demo#guide-register" },
+    { name: "Set up a test wallet", kind: "Wallet", href: guide },
+    { name: "Prepare on Atlantic", kind: "Activate", href: guide },
+    { name: "Register on-chain", kind: "Register", href: guide },
     showPlayground
-      ? { name: "Run a contract test", kind: "Test", href: "/demo#guide-test" }
-      : { name: "Claim a welcome badge", kind: "Claim", href: "/demo#guide-register" },
-    { name: "Inspect the receipt", kind: "Verify", href: showPlayground ? "/demo#guide-verify" : "/demo#finalized-registration" },
+      ? { name: "Run a contract test", kind: "Test", href: guide }
+      : { name: "Claim a welcome badge", kind: "Claim", href: guide },
+    { name: "Inspect the receipt", kind: "Verify", href: "/demo#finalized-registration" },
     { name: "Sponsor console", kind: "Manage", href: "/admin" },
   ];
 

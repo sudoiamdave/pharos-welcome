@@ -3,7 +3,6 @@
   grid-template-areas: "overview receipt" "facts facts";
   grid-template-columns: minmax(0, 1fr) auto;
   gap: 14px 18px;
-  margin-top: 20px;
   padding: clamp(14px, 2vw, 20px);
 }
 

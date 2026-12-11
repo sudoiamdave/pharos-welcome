@@ -6,9 +6,9 @@ Pharos Welcome lets a dApp sponsor a new user's first actions on Pharos Atlantic
 
 ## Hosted demo
 
-Connect an Atlantic test wallet in the Guide for public FaucetSponsor registration. An active, unregistered wallet can proceed at its current PHRS balance. A fresh wallet can request a grant while the operator has funds available, then sign a transfer to return the unused PHRS. The Guide shows the sponsor, available actions, and actual fee payer. [Pharos Welcome](https://pharos-welcome.vercel.app) · [Judge demo](https://pharos-welcome.vercel.app/demo)
+Use **Start onboarding** to create and connect a fresh Atlantic test wallet in the browser. Follow the Guide to activate it, sign its on-chain registration, and run a sponsored test. A fresh wallet can request a grant while operator funds are available, then sign a transfer to return the unused PHRS. Active wallets can go directly to registration. [Pharos Welcome](https://pharos-welcome.vercel.app) · [Judge demo](https://pharos-welcome.vercel.app/demo)
 
-Registration unlocks the Guide's **Test contract** step. A wallet can complete up to three successful `runTest()` calls and inspect the fee payer in each receipt. Two direct native `0x53` calls verified that FaucetSponsor paid the fees while the registered wallet held 0 PHRS. [Live Guide](https://pharos-welcome.vercel.app/demo#guide-test) · [Atlantic evidence](evidence/atlantic-playground.json)
+Confirmed registration unlocks **Run a test**. A wallet can complete up to three successful `runTest()` calls and inspect the fee payer in each receipt. Two direct native `0x53` calls verified that FaucetSponsor paid the fees while the registered wallet held 0 PHRS. [Live Guide](https://pharos-welcome.vercel.app/demo#guide-current) · [Atlantic evidence](evidence/atlantic-playground.json)
 
 In the earlier public registration release, a fresh wallet requested activation without an invite, returned the unused grant, and held 0 PHRS before and after its native `0x53` registration. FaucetSponsor paid 0.000082473 PHRS. [Finalized registration](https://atlantic.pharosscan.xyz/tx/0xaf29c6aa1879d3aefbc8ebf39dc32113b8a1d37896d837851bca701982a37ad2) · [Public browser evidence](evidence/atlantic-browser-public-warmup.json)
 
@@ -28,9 +28,9 @@ Set `MONGODB_URI` to the Atlas connection or a local replica set, then run `npm 
 
 Open [Pharos Welcome](http://localhost:3000), the [judge demo](http://localhost:3000/demo), or the [sponsor console](http://localhost:3000/admin). Set up the Atlantic contracts and copy the app configuration in [DEPLOYMENT.md](DEPLOYMENT.md) to enable live actions. Before setup, the app displays deployment status.
 
-On the landing page, connect a wallet, scroll through the activation story, or go directly to the Guide from an action card. The desktop scene scrubs with scroll. Phones and reduced-motion displays use stills. The judge demo opens in Guide mode with the current wallet step and a receipt drawer. Explore opens a curved Atlantic gallery with keyboard controls and a static fallback.
+The desktop landing scene scrubs with scroll. Phones and reduced-motion displays use stills. The judge demo opens the Guide at the wallet’s current step. Wallet details, activity, and a verified example expand on demand. Explore opens a curved Atlantic gallery with keyboard controls and a static fallback.
 
-The user can create a dedicated browser testnet wallet or connect an encrypted Ethereum JSON keystore. The wallet signs the native `0x53` transaction locally. Sponsor owners use an injected EVM wallet for ordinary policy updates on Atlantic.
+The Guide creates a dedicated testnet wallet in the browser and downloads a password-encrypted backup. A visitor can reopen their own backup under **Other wallet options**. The local wallet signs native `0x53` transactions. A connected wallet extension supports balance and activity inspection in the Guide. Sponsor owners use an injected EVM wallet for ordinary policy updates on Atlantic.
 
 WelcomeOnboarding, WelcomeSponsor, and BoundaryFixture are deployed and source-verified on Atlantic. The app and CLI use the official public Atlantic RPC. Set `DEMO_FAUCET_WARMUP=1` for public registration and test calls with the campaign FaucetSponsor. The WelcomeSponsor mode retains private invites for demo enrollment and requires a funded registry vault for its voucher policy and badge action. [Deployment manifest](deployments/atlantic.json) · [Finalized bytecode checks](evidence/atlantic-deployments.json) · [Deployment guide](DEPLOYMENT.md)
 

@@ -30,9 +30,10 @@ export function TransactionStatus({ status }: { status: TransactionRecord["statu
   );
 }
 
-export function feePayerLabel({ payer, sponsorshipPayer }: Pick<TransactionRecord, "payer" | "sponsorshipPayer">) {
+export function feePayerLabel({ payer, sponsorshipPayer, status }: TransactionRecord) {
   if (payer === "sponsor") return sponsorshipPayer?.toLowerCase() === FAUCET_SPONSOR ? "FaucetSponsor" : "Sponsor";
-  return payer === "sender" ? "Wallet" : "Awaiting fee attribution";
+  if (payer === "sender") return "Wallet";
+  return status === "rejected" ? "No finalized receipt" : "Awaiting fee attribution";
 }
 
 export function TransactionLink({ hash, explorer, children }: {
