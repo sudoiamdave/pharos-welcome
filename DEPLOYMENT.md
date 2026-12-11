@@ -100,9 +100,24 @@ npm run verify:atlantic -- --hosted-proof \
 
 The verifier uses public RPC reads to check the grant and return transfers, historical wallet balances and nonces, matching approval and registration events, and the exact FaucetSponsor registry debit. It writes `evidence/atlantic-browser-warmup.json` by default. Set `ATLANTIC_EVIDENCE_DIR` to save a reproduction separately. [Hosted receipts and verifier output](TEST_REPORT.md#production-browser-verification)
 
+### Verify the assigned-wallet receipts
+
+The comparison uses FaucetSponsor for A's expected application revert and B's successful fixture call. C's ordinary transaction calls the deployed WelcomeSponsor and checks the zero-allowance denial. A and B each had one reserved WelcomeSponsor attempt throughout the comparison.
+
+```sh
+npm run verify:atlantic -- --assigned-proof \
+  0xd64ec54578c5926a9861a576bbe98039027880a188d52b4977db1d0f57c2b1dc \
+  0x020bba2b53fb1f2b9cada553e6869f929ecb02858516983b08a0089884eebaa0 \
+  0xe3d90f526883d2f3cbc8c7281086a184056ec14bafec072d754485a0d6e368c4
+```
+
+The verifier reads finalized receipts, payer approvals, account balances, registry debits and historical policy quotas using only the public RPC. The funded WelcomeSponsor run in the CLI section covers a policy-sponsored revert and policy-sponsored B control. [Assigned-wallet results](TEST_REPORT.md#assigned-wallet-verification)
+
 ## Vercel hosting
 
 Production deployment `dpl_GiA1PV1eRr8R2qHjGP61tFgr51YS` from commit `75d5965` was Ready. The public origin is `https://pharos-welcome.vercel.app`. The landing page, judge demo, and sponsor console each returned HTTP 200. The Atlas-backed app reported `configured: true` and used the public Atlantic RPC. [Hosted app](https://pharos-welcome.vercel.app) · [Judge demo](https://pharos-welcome.vercel.app/demo) · [Hosted configuration](https://pharos-welcome.vercel.app/api/config)
+
+Deployment `dpl_5DWzkqDiWThoAz4oq1Bh38jCF9am` from commit `1137f30` became Ready and the production judge page served the verified browser receipt. [Judge demo](https://pharos-welcome.vercel.app/demo)
 
 The demo operator received a finalized 0.002 PHRS top-up before the production Chromium run. The operator sent a 0.001 PHRS activation grant, and the wallet returned 0.000979 PHRS before submitting its sponsored registration. [Operator funding](https://atlantic.pharosscan.xyz/tx/0x31c327007c43a6bada2f5b9e3370e1b933e106b87011cd6087b5c63914069293) · [Hosted browser evidence](evidence/atlantic-browser-warmup.json)
 

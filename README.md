@@ -34,6 +34,8 @@ The three Atlantic contracts are deployed and source-verified. The app and CLI u
 
 ## Run the checks
 
+The recorded A/B/C run covers a sponsored application revert, a direct policy denial, and a successful sponsored control. The fee write-up identifies both sponsors and the sender-paid fee. [Assigned-wallet results](TEST_REPORT.md#assigned-wallet-verification) · [Reproduction command](DEPLOYMENT.md#verify-the-assigned-wallet-receipts)
+
 ```sh
 forge test
 npm run typecheck

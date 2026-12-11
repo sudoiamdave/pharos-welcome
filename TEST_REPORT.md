@@ -14,6 +14,8 @@ The suite waits for the application document before exercising wallet controls. 
 
 The warmup fixture covers two invites that share the same unsigned transaction fields, bounded retries after an RPC refusal, a finalized rejection, and fee reconciliation across approvals in the same block.
 
+The latest dependency audit retry timed out against npm's advisory endpoint.
+
 ## Production browser verification
 
 Production deployment `dpl_GiA1PV1eRr8R2qHjGP61tFgr51YS` from commit `75d5965` was Ready. `/`, `/demo`, and `/admin` returned HTTP 200. The Atlas-backed API reported `configured: true` and used the public Atlantic RPC. [Hosted demo](https://pharos-welcome.vercel.app/demo) · [Hosted configuration](https://pharos-welcome.vercel.app/api/config)
@@ -21,6 +23,16 @@ Production deployment `dpl_GiA1PV1eRr8R2qHjGP61tFgr51YS` from commit `75d5965` w
 The hosted Chromium run unlocked a fresh wallet at `0x1FA487Cc99291E7838d7200814efc7cc2E0F37AE`, redeemed an invite, and signed the balance return and registration. A separate 0.002 PHRS operator top-up finalized before the 0.001 PHRS activation grant. The wallet returned 0.000979 PHRS and reached 0 PHRS before registration. The Guide showed **0 of 1 registrations** remaining after confirmation. [Operator funding](https://atlantic.pharosscan.xyz/tx/0x31c327007c43a6bada2f5b9e3370e1b933e106b87011cd6087b5c63914069293) · [Activation grant](https://atlantic.pharosscan.xyz/tx/0x41762cd490650c8c50c4948e2e0faac79e28f5ea3ba16335a75756967d83b410) · [Balance return](https://atlantic.pharosscan.xyz/tx/0xf01d9f303cc1b80554fc04627ece89db5a2f0b7da31e8439900e70db04e4aacb)
 
 The native `0x53` registration was the sole transaction in canonical finalized block 34,375,363. The receipt had status `0x1` and matching FaucetSponsor approval and `Registered` events. The wallet held 0 PHRS before and after the block. The fee for 82,473 gas at 1 gwei matched FaucetSponsor's exact registry debit of 82,473,000,000,000 wei (0.000082473 PHRS). The registry log count for the block was zero. [Finalized block](https://atlantic.pharosscan.xyz/block/34375363) · [Registration receipt](https://atlantic.pharosscan.xyz/tx/0xa342367d6173948ce65eb9713fe8184dfdee2e1251f8bf0ff4b975b57509c0bb) · [Verifier output](evidence/atlantic-browser-warmup.json) · [Reproduction command](DEPLOYMENT.md#verify-a-hosted-registration)
+
+## Assigned-wallet verification
+
+| Case | Finalized result | Fee attribution |
+| --- | --- | --- |
+| Account A called `BoundaryFixture.record(0)` | Native `0x53` receipt with status `0x0`. The FaucetSponsor approval remained in the receipt after the application reverted. [Receipt](https://atlantic.pharosscan.xyz/tx/0xd64ec54578c5926a9861a576bbe98039027880a188d52b4977db1d0f57c2b1dc) | The account balance stayed at 0.019979 PHRS. The FaucetSponsor vault debit matched the 0.000059194 PHRS fee. |
+| Account C called `WelcomeSponsor.willPay` with its own address and zero quota | Historical simulation returned `false`. The ordinary `0x2` call finalized with status `0x1` and no approval log. [Receipt](https://atlantic.pharosscan.xyz/tx/0x020bba2b53fb1f2b9cada553e6869f929ecb02858516983b08a0089884eebaa0) | C's balance fell by exactly 0.000029932 PHRS. The WelcomeSponsor vault stayed at 0.001 PHRS. |
+| Account B called `BoundaryFixture.record(1)` | Native `0x53` receipt with status `0x1`. The `Recorded` event identified B and the value 1. [Control receipt](https://atlantic.pharosscan.xyz/tx/0xe3d90f526883d2f3cbc8c7281086a184056ec14bafec072d754485a0d6e368c4) | B's balance stayed at 0.019979 PHRS. The FaucetSponsor vault debit matched the 0.000060604 PHRS fee. |
+
+A and B each had one unused WelcomeSponsor attempt before and after the comparison. C had zero. The funded WelcomeSponsor pilot still needs its own native revert and B control receipts. [Quota snapshots and settlement evidence](evidence/atlantic-assigned-comparison.json) · [Reproduction command](DEPLOYMENT.md#verify-the-assigned-wallet-receipts)
 
 ## Prior hosted release
 
@@ -57,7 +69,7 @@ An earlier coverage run timed out in the pending-queue fixture while the build c
 | Guide, Explore gallery, and receipt details | Implemented and tested | Chromium coverage includes keyboard navigation, reduced motion, mobile layout, and pending and failed receipts. |
 | MongoDB persistence | Implemented and verified on Atlas | Sign-in, session durability, topology validation, and multi-client reads. |
 | Sponsor console and indexer | Implemented and verified on Vercel | The owner console read finalized registry and policy values and the cron route processed a batch. Historical settlement, canonical ordering, and recovery tested with fixtures. The dashboard shows the historical index cursor. |
-| WelcomeSponsor pilot, A/B/C boundaries and B control | Pending funded pilot | Atlantic returned `TX_SPONSOR_BELOW_WATER_LEVEL` with 0.001 PHRS locked. All three wallets were active. Account A’s one-attempt grant and zero attempts used were confirmed. The included policy boundary receipts and Account B control remain pending. [Admission and quota snapshots](evidence/atlantic-custom-admission.json) |
+| WelcomeSponsor pilot and native policy receipts | Pending funded pilot | Atlantic returned `TX_SPONSOR_BELOW_WATER_LEVEL` with 0.001 PHRS locked. The assigned-wallet comparison verified a direct policy denial and FaucetSponsor's revert and control. [Admission evidence](evidence/atlantic-custom-admission.json) · [Assigned wallet evidence](evidence/atlantic-assigned-comparison.json) |
 | Vercel deployment | Production frontend and API verified | The landing page, judge demo, and sponsor console returned HTTP 200 on the Atlas-backed release. [Production checks](#production-browser-verification) |
 
 The initial 0.01 PHRS grant funded ordinary contract deployment and setup. The three deployment transactions consumed 0.002502432 PHRS and the four configuration transactions consumed 0.000217932 PHRS. The 0.001 PHRS trial deposit finalized later. [Deployment evidence](evidence/atlantic-deployments.json) · [Trial deposit](evidence/atlantic-custom-admission.json)

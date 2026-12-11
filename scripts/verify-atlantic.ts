@@ -1,7 +1,7 @@
 import { mkdirSync, unlinkSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import {
-  decodeEventLog, encodeFunctionData, isHash, keccak256, padHex, parseEther, toEventSelector, zeroAddress,
+  decodeEventLog, decodeFunctionData, encodeFunctionData, isHash, keccak256, padHex, parseEther, toEventSelector, zeroAddress,
   type Address, type Hash, type Hex,
 } from "viem";
 import type { PrivateKeyAccount } from "viem/accounts";
@@ -568,6 +568,64 @@ async function hostedProof(fundingHash: Hash, sweepHash: Hash, registrationHash:
   console.log("Hosted FaucetSponsor registration " + registration.explorer + "\nEvidence " + path);
 }
 
+async function verifyFaucetFixture(
+  client: AtlanticConnection["publicClient"], fixture: Address, hash: Hash, value: 0n | 1n,
+) {
+  const observed = await isolateReceipt(client, faucetSponsor, hash);
+  const calldata = encodeFunctionData({ abi: fixtureAbi, functionName: "record", args: [value] });
+  requireThat(observed.transaction.type === NATIVE_TRANSACTION_TYPE && observed.payer === "sponsor"
+    && sameAddress(observed.transaction.to, fixture) && observed.transaction.input === calldata
+    && observed.receipt.status === (value === 0n ? "0x0" : "0x1"),
+    "Expected the recorded native fixture outcome with a reconciled FaucetSponsor fee");
+  if (value === 1n) {
+    const event = observed.receipt.logs.find((log) => sameAddress(log.address, fixture)
+      && log.topics[0] === toEventSelector("Recorded(address,uint256)"));
+    requireThat(event, "The control receipt has no Recorded event");
+    const { args } = decodeEventLog({ abi: fixtureAbi, eventName: "Recorded", data: event.data, topics: event.topics });
+    requireThat(sameAddress(args.wallet, observed.transaction.from) && args.value === value,
+      "The control event must record the original sender and expected value");
+  }
+  return observed;
+}
+
+async function assignedProof(revertHash: Hash, denialHash: Hash, controlHash: Hash) {
+  const deployment = loadDeployment();
+  requireThat(deployment?.sponsor && deployment.fixture, "The manifest must identify your sponsor and boundary fixture");
+  const { sponsor, fixture } = deployment;
+  const { publicClient: client } = await connectAtlantic({ batch: true, timeout: 35_000, retryCount: 2 });
+  const direct = await isolateReceipt(client, sponsor, denialHash);
+  const revert = await verifyFaucetFixture(client, fixture, revertHash, 0n);
+  const control = await verifyFaucetFixture(client, fixture, controlHash, 1n);
+  const [a, b, c] = [revert.transaction.from, control.transaction.from, direct.transaction.from];
+  requireThat(new Set([a, b, c].map((address) => address.toLowerCase())).size === 3
+    && direct.block.number < revert.block.number && revert.block.number < control.block.number,
+    "Expected distinct A/B/C accounts and a control after both boundary cases");
+  requireThat(direct.transaction.type === "0x2" && direct.receipt.status === "0x1"
+    && sameAddress(direct.transaction.to, sponsor) && direct.payer === "sender" && direct.approvals.length === 0,
+    "Expected C's direct call to the deployed policy with a reconciled sender fee");
+  const { functionName, args } = decodeFunctionData({ abi: sponsorAbi, data: direct.transaction.input });
+  requireThat(functionName === "willPay" && sameAddress(args[0].sender, c) && args[0].payerData === "0x"
+    && args[0].chainId === BigInt(ATLANTIC_CHAIN_ID) && args[0].calls.length === 1
+    && sameAddress(args[0].calls[0].to, fixture) && args[0].calls[0].value === 0n,
+    "Expected C's own unsigned authorization context for the deployed fixture");
+  const { result } = await client.simulateContract({
+    address: sponsor, abi: sponsorAbi, functionName: "willPay", args, account: c, blockNumber: direct.block.previousNumber,
+  });
+  requireThat(result === false, "The direct callback must deny C's request");
+  const wallets = [a, b, c] as const;
+  const initial = await Promise.all(wallets.map((wallet) => quotas(client, sponsor, wallet, direct.block.previousNumber)));
+  const final = await Promise.all(wallets.map((wallet) => quotas(client, sponsor, wallet, control.block.number)));
+  requireThat(initial[0].limit > initial[0].used && initial[1].limit > initial[1].used && initial[2].limit === 0
+    && initial.every((before, index) => unchanged(before, final[index])),
+    "The comparison must preserve each WelcomeSponsor quota");
+  const path = proofPath("assigned-comparison");
+  writeJson(path, {
+    status: "verified", mode: "assigned-wallet-comparison", chainId: ATLANTIC_CHAIN_ID, sponsor, fixture,
+    faucetSponsor, accounts: { A: a, B: b, C: c }, initial, final, directApproved: result, direct, revert, control,
+  });
+  console.log("Verified assigned-wallet boundary receipts and FaucetSponsor control\nEvidence " + path);
+}
+
 async function warmup() {
   const wallet = signer("ATLANTIC_A_KEY");
   const { publicClient: client } = await connectAtlantic();
@@ -601,8 +659,15 @@ await run(async () => {
     await hostedProof(funding, sweep, register);
     return;
   }
+  if (args[0] === "--assigned-proof") {
+    const [, revert, denial, control] = args;
+    requireThat(args.length === 4 && isHash(revert) && isHash(denial) && isHash(control),
+      "Use --assigned-proof <Account A revert hash> <Account C direct denial hash> <Account B control hash>");
+    await assignedProof(revert, denial, control);
+    return;
+  }
   requireThat(args.length <= 1 && (args.length === 0 || ["--pilot", "--warmup", "--faucet-register"].includes(args[0])),
-    "Use verify:atlantic with no arguments, --pilot, --warmup, --faucet-register or --hosted-proof");
+    "Use verify:atlantic with no arguments, --pilot, --warmup, --faucet-register, --hosted-proof or --assigned-proof");
   if (args[0] === "--warmup") await warmup();
   else if (args[0] === "--faucet-register") await faucetRegistration();
   else if (args[0] === "--pilot") await pilot();
