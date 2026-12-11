@@ -7,7 +7,7 @@ import { ATLANTIC_CHAIN_ID, FAUCET_SPONSOR } from "../lib/network";
 import { issueVoucher, paymentContext } from "../lib/voucher";
 import { checkChain, exists, finalizedBlock, quota, rawReceipt, rawTransaction, submission, tag, type Runtime } from "./chain";
 import { isDuplicateKey, type Database } from "./db";
-import { activationStatus } from "./enrollment";
+import { activationStatus, warmupActivationIssue } from "./enrollment";
 import { faucetAvailable, faucetRegistrationGas } from "./faucet-sponsor";
 import { ApiError } from "./http";
 import { history } from "./indexer";
@@ -60,25 +60,40 @@ function ruleFor(chain: Runtime, action: ActionId, blockNumber: bigint) {
 
 async function warmupStatus(db: Database, chain: Runtime, address: Address, head: Awaited<ReturnType<typeof finalizedBlock>>): Promise<WalletStatus> {
   const at = head.number;
-  const [balance, active, [registered, hasBadge], activation, ready, records] = await Promise.all([
+  const [balance, active, [registered, hasBadge], attempt, ready, records, code] = await Promise.all([
     chain.client.getBalance({ address, blockNumber: at }), exists(chain, address, tag(at)), onboardingState(chain, address, at),
     activationStatus(db, chain, address), faucetAvailable(chain, head), history(db, chain, address),
+    chain.client.getCode({ address, blockNumber: at }),
   ]);
-  const limit = Number(activation?.phase === "complete");
-  const used = limit && registered ? 1 : 0;
+  const activation = active && attempt?.phase === "failed" && !attempt.fundingHash ? undefined : attempt;
+  const awaitingActivation = activation && activation.phase !== "complete";
+  const limit = Number(registered || (active && !awaitingActivation));
+  const used = Number(registered);
   let eligibility: WalletStatus["eligibility"] = "eligible";
-  if (registered) eligibility = "exhausted";
-  else if (activation && activation.phase !== "complete") eligibility = activation.phase === "failed" ? "unavailable" : "activation-required";
-  else if (!ready || balance !== 0n) eligibility = "unavailable";
-  else if (!active) eligibility = "activation-required";
-  else if (!limit) eligibility = "invite-required";
+  let reason: string | undefined;
+  if (registered) {
+    eligibility = "exhausted";
+    reason = "This wallet has already registered.";
+  } else if (awaitingActivation) {
+    eligibility = activation.phase === "failed" ? "unavailable" : "activation-required";
+    reason = "Finish activating this wallet before registering.";
+  } else if (code && code !== "0x") {
+    eligibility = "unavailable";
+    reason = "Use a dedicated Atlantic signing wallet.";
+  } else if (!ready) {
+    eligibility = "unavailable";
+    reason = "FaucetSponsor is temporarily unavailable.";
+  } else if (!active) {
+    const issue = balance === 0n ? await warmupActivationIssue(db, chain, head) : "Wait for Atlantic to confirm your wallet activation.";
+    eligibility = issue ? "unavailable" : "activation-required";
+    reason = issue ?? "Activate this wallet once to register.";
+  }
   const available = eligibility === "eligible";
   return {
     configured: true, chainId: ATLANTIC_CHAIN_ID, address, balanceWei: String(balance), active, registered, hasBadge,
     remaining: limit - used, limit, used, eligibility, activation, history: records, sponsorshipMode: "faucet-warmup",
     actions: [
-      { id: "register", eligible: available, ...(!available ? { reason: registered
-        ? "This wallet has already registered." : "An invited, active wallet with 0 PHRS is required." } : {}) },
+      { id: "register", eligible: available, ...(reason ? { reason } : {}) },
       { id: "claimBadge", eligible: false, reason: "The FaucetSponsor warmup covers registration only." },
     ],
   };
@@ -151,12 +166,12 @@ async function storeQuote(db: Database, chain: Runtime, wallet: Address, action:
 async function prepareWarmup(db: Database, chain: Runtime, wallet: Address): Promise<SponsorQuote> {
   const latest = await chain.client.getBlock({ blockTag: "latest" });
   const maxFeePerGas = latest.baseFeePerGas ?? 0n;
-  const [nonce, ready, balance, code] = await Promise.all([
+  const [nonce, ready, active, code] = await Promise.all([
     chain.client.getTransactionCount({ address: wallet, blockTag: "pending" }), faucetAvailable(chain, latest),
-    chain.client.getBalance({ address: wallet, blockNumber: latest.number }),
+    exists(chain, wallet, tag(latest.number)),
     chain.client.getCode({ address: wallet, blockNumber: latest.number }),
   ]);
-  if (!ready || balance !== 0n || (code && code !== "0x")) {
+  if (!ready || !active || (code && code !== "0x")) {
     throw new ApiError(409, "sponsor_unavailable", "FaucetSponsor cannot cover this wallet's registration right now.");
   }
   const data = actionFunctions.register.selector;
@@ -223,9 +238,20 @@ async function recordSubmission(
 
   const digest = quoteDigest(fields, wallet, warmup);
   try {
-    return await db.transaction(null, async (session) => {
-      const previous = existing ? checkPreviousSubmission(await operations.findOne(lookup, { session }), warmup) : null;
+    return await db.transaction(warmup ? `warmup-registration:${network}:${wallet}` : null, async (session) => {
+      const previous = existing || warmup ? checkPreviousSubmission(await operations.findOne(lookup, { session }), warmup) : null;
       if (previous && previous.status !== "rejected") return null;
+      if (warmup) {
+        const registration = await operations.findOne({
+          network, wallet, action: "register", status: { $in: ["pending", "confirmed"] },
+        }, { session, projection: { status: 1 } });
+        if (registration?.status === "pending") {
+          throw new ApiError(409, "transaction_in_progress", "Wait for the wallet's current transaction.");
+        }
+        if (registration?.status === "confirmed") {
+          throw new ApiError(409, "action_unavailable", "This wallet has already registered.");
+        }
+      }
       const now = Date.now();
       const quote = await db.collection<Quote>("quotes").findOne({
         network, digest, wallet, expiry: { $gt: Math.floor(now / 1000) },

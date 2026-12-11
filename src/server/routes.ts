@@ -84,7 +84,7 @@ export function enrollPost(request: Request) {
     const deployed = requireDeployment(config);
     const chain = chainRuntime(deployed);
     const { invite } = await input(request);
-    if (typeof invite !== "string" || invite.length > 128) {
+    if (!deployed.faucetWarmup && (typeof invite !== "string" || invite.length > 128)) {
       throw new ApiError(400, "invalid_invite", "Enter a valid demo invite.");
     }
     await limitRequests(db, "enroll", wallet, 10);
@@ -93,7 +93,7 @@ export function enrollPost(request: Request) {
       scheduleSync(db, deployed);
       return json(existing);
     }
-    const activation = await enroll(db, chain, wallet, invite.trim());
+    const activation = await enroll(db, chain, wallet, typeof invite === "string" ? invite.trim() : undefined);
     scheduleSync(db, deployed);
     return json(activation, { status: activation.phase === "complete" ? 200 : 202 });
   });

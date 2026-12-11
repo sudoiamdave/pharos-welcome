@@ -7,12 +7,12 @@ export const atlanticStops = [
   {
     id: "prepare",
     title: "Prepare",
-    description: "Check your PHRS balance and use your sponsor invite if your wallet needs activation.",
+    description: "Check your PHRS balance and activate your test wallet if needed.",
   },
   {
     id: "register",
     title: "Register",
-    description: "Sign your sponsored registration, then claim the welcome badge.",
+    description: "Sign a sponsored transaction to register your wallet on Atlantic.",
   },
   {
     id: "verify",

@@ -69,18 +69,21 @@ function ActivationPanel({ state, explorer, disabled, onSweep }: {
   );
 }
 
-function PrepareStep({ check, explorer, canSign, prepared }: {
+function PrepareStep({ check, explorer, canSign, prepared, warmup }: {
   check: OnboardingCheck;
   explorer: string;
   canSign: boolean;
   prepared: boolean;
+  warmup: boolean;
 }) {
   const [invite, setInvite] = useState("");
   const { status, busy, readError } = check;
   const activation = status?.activation;
-  const warmup = status?.sponsorshipMode === "faucet-warmup";
-  const needsInvite = canSign && !activation
+  const canPrepare = canSign && !activation;
+  const needsPublicActivation = warmup && canPrepare && status?.eligibility === "activation-required";
+  const needsInvite = !warmup && canPrepare
     && (status?.eligibility === "invite-required" || status?.eligibility === "activation-required");
+  const unavailableReason = warmup ? status?.actions.find((action) => action.id === "register")?.reason : undefined;
 
   function submitInvite(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
@@ -89,7 +92,15 @@ function PrepareStep({ check, explorer, canSign, prepared }: {
 
   return (
     <>
-      <p>Check your PHRS balance and sponsorship allowance. A fresh wallet uses an invite to activate on Atlantic.</p>
+      <p>Check your PHRS balance and sponsorship allowance.</p>
+      {needsPublicActivation && (
+        <div className="context-block">
+          <p>Request a one-time PHRS grant to activate your wallet. Then sign a transfer to return any unused PHRS.</p>
+          <button type="button" className="button button-primary" disabled={!!busy} onClick={() => void check.enroll()}>
+            Request activation <ArrowRight size={16} aria-hidden="true" />
+          </button>
+        </div>
+      )}
       {needsInvite && (
         <form className="context-block invite-form" onSubmit={submitInvite}>
           <p>{status?.active
@@ -106,7 +117,9 @@ function PrepareStep({ check, explorer, canSign, prepared }: {
       {prepared && !activation && <p className="step-completion"><Check size={17} aria-hidden="true" /> Wallet prepared</p>}
       {!status && canSign && !readError && <p role="status">Checking your Atlantic wallet…</p>}
       {status?.eligibility === "exhausted" && <p className="notice">{warmup ? "This wallet is already registered." : "This wallet has used its sponsored allowance."}</p>}
-      {status?.eligibility === "unavailable" && activation?.phase !== "failed" && <p className="notice">Sponsorship is unavailable for this wallet. Refresh its status before trying again.</p>}
+      {status?.eligibility === "unavailable" && activation?.phase !== "failed" && (
+        <p className="notice">{unavailableReason ?? "Sponsorship is unavailable for this wallet. Refresh its status before trying again."}</p>
+      )}
     </>
   );
 }
@@ -177,7 +190,7 @@ export function OnboardingGuide({ check, connect, explorer }: {
       {(configError || (config && !config.configured)) && (
         <p className="notice guide-notice" role="status"><CircleAlert size={17} aria-hidden="true" /> {configError ?? "Sponsor setup is incomplete. A funded Atlantic deployment is required to submit actions."}</p>
       )}
-      {warmup && <p className="notice guide-notice"><strong>Campaign warmup</strong> FaucetSponsor covers one registration for each approved invite.</p>}
+      {warmup && <p className="notice guide-notice"><strong>Campaign warmup</strong> FaucetSponsor covers one registration per eligible wallet.</p>}
       {busy && <p className="notice guide-notice" role="status"><RefreshCw className="spinner" size={17} aria-hidden="true" /> {busy}</p>}
       {error && <p className="notice notice-error guide-notice" role="alert"><CircleAlert size={17} aria-hidden="true" /> {error}</p>}
       <div className="guide-layout">
@@ -195,10 +208,13 @@ export function OnboardingGuide({ check, connect, explorer }: {
             )}
           </GuideStep>
           <GuideStep id="prepare" title="Prepare" current={current === "prepare"}>
-            <PrepareStep key={wallet?.address} check={check} explorer={explorer} canSign={canSign} prepared={prepared} />
+            <PrepareStep key={wallet?.address} check={check} explorer={explorer} canSign={canSign} prepared={prepared} warmup={warmup} />
           </GuideStep>
           <GuideStep id="register" title="Register" current={current === "register"}>
             <p>Sign a transaction to register your wallet on Atlantic. The sponsor pays the fee for eligible actions.</p>
+            {warmup && !status?.registered && registerAction?.eligible && status?.balanceWei && status.balanceWei !== "0" && (
+              <p>If Atlantic includes a transaction after sponsorship is declined, your wallet may pay the fee.</p>
+            )}
             {status?.registered ? (
               <p className="step-completion"><Check size={17} aria-hidden="true" /> Wallet registered</p>
             ) : (

@@ -1,6 +1,6 @@
 # Architecture
 
-The browser creates or unlocks a dedicated Atlantic wallet. A wallet signature establishes an app session. The server checks activation, available policy, and registration state on Atlantic. It can fund one invited fresh wallet and allocate its demo allowance. The browser signs each user transaction. The server validates its exact quote and relays the signed bytes.
+The browser creates or unlocks a dedicated Atlantic wallet. A wallet signature establishes an app session. The server checks activation, available policy, and registration state on Atlantic. Public FaucetSponsor mode lets a fresh wallet request activation. The private WelcomeSponsor demo binds an invite and allocates a demo allowance. The browser signs each user transaction. The server validates its exact quote and relays the signed bytes.
 
 The public landing page uses a scroll-scrubbed desktop scene with stills for phones, reduced motion, and unavailable media. The action carousel links to the Guide and sponsor console. The visual stage loads independently of wallet connection and transaction status.
 
@@ -26,14 +26,18 @@ With the draft's sender-as-caller configuration, a correctly vouched self-paid c
 | --- | --- |
 | `GET /api/config` and `GET /api/wallet` | Public deployment metadata, wallet status, actions, and indexed history. |
 | `POST /api/auth/challenge`, `POST /api/auth/session`, `POST /api/auth/logout` | One-time wallet proof and HTTP-only session cookies. |
-| `POST /api/enroll` and `POST /api/activation/sweep` | Invite binding, durable operator funding and enrollment, exact 21,000-gas sweep validation, and activation confirmation. |
-| `POST /api/sponsor/prepare` and `POST /api/sponsor/broadcast` | Live preflight, short-lived signed voucher, exact envelope matching, and idempotent submission. |
+| `POST /api/enroll` and `POST /api/activation/sweep` | Public activation or private invite binding, durable operator funding and enrollment, exact 21,000-gas return validation, and activation confirmation. |
+| `POST /api/sponsor/prepare` and `POST /api/sponsor/broadcast` | Live preflight, WelcomeSponsor voucher issuance, exact envelope matching, and idempotent submission. |
 | `GET /api/transaction` and `GET /api/admin` | Canonical transaction status and owner-authorized sponsorship reporting. |
 | `GET /api/cron/indexer` | Secret-authenticated catch-up for finalized receipts and queued operations. |
 
 Persist sessions, invites, signed outbox entries, indexed receipts, and chain cursors in a MongoDB replica set, using a shared MongoDB Atlas database in hosted environments. MongoDB transactions enforce one-time sign-in and invite reservations. A unique partial index reserves each pending wallet nonce. TTL indexes expire sessions, challenges, quotes, and rate-limit windows. Polling requests and the scheduled endpoint trigger short indexer runs. The worker acquires a shared lease, checks it before committing progress, and leaves cursors for the next invocation. The local unlock key remains in browser memory. Operator and issuer keys live in the server configuration. The owner signs policy writes through their wallet. Validate `APP_ORIGIN` for writes, session expiry and action ownership at the routes, and all calls again at the contract.
 
-The opt-in campaign warmup uses FaucetSponsor for one registration per invite. It reuses the activation grant, sweep, signing, and outbox. Each quote binds to the connected wallet because FaucetSponsor uses empty payer data. A fresh quote can renew a definitively refused submission within the retry cap. Canonically indexed outcomes are terminal.
+Public warmup uses FaucetSponsor for one registration per eligible Atlantic EOA. Already-active, unregistered wallets go straight to a quote at their current PHRS balance. A fresh wallet requests an operator grant through its signed-in session, then signs an exact balance return. The server confirms the return and zero PHRS balance before allowing registration.
+
+The grant reservation runs in a MongoDB transaction against the operator's balance at a known Atlantic block. It budgets the new grant and maximum transfer fee alongside unsettled funding reservations. The operator nonce at that block identifies transfers already reflected in the balance. Confirmed balance returns replenish the operator's funds.
+
+Each warmup quote binds to the connected wallet because FaucetSponsor uses empty payer data. A fresh quote can renew a definitively refused submission within the retry cap. Canonically indexed outcomes are terminal.
 
 ## Fee attribution
 

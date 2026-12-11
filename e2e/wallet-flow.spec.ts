@@ -197,15 +197,22 @@ test("campaign warmup signs for FaucetSponsor and shows the verified payer and u
   await expect(page.getByRole("dialog").getByText("FaucetSponsor", { exact: true })).toBeVisible();
 });
 
-test("fresh activation signs the precise sweep and restores the displayed zero balance", async ({ page }) => {
+for (const { name, warmup, invite } of [
+  { name: "public activation returns the grant without an invite", warmup: true, invite: undefined },
+  { name: "custom activation returns the grant after an invite", warmup: false, invite: "testnet-invite" },
+]) test(name, async ({ page }) => {
   const fixture = makeFixture();
+  const config = warmup ? { ...fixture.config, sponsorshipMode: "faucet-warmup", sponsorshipPayer: FAUCET_SPONSOR } : fixture.config;
   const price = 1_000_000_000n;
   const funding = 10_000_000_000_000_000n;
   const sweep = { to: fixture.config.funder!, valueWei: (funding - price * 21_000n).toString(), gas: "21000", priceWei: price.toString(), nonce: 0 };
   let stage: "fresh" | "funded" | "enrolled" = "fresh";
-  await page.route("**/api/config", (route) => route.fulfill({ json: fixture.config }));
+  await page.route("**/api/config", (route) => route.fulfill({ json: config }));
   await page.route("**/api/wallet?**", (route) => route.fulfill({ json: {
     ...fixture.status,
+    sponsorshipMode: config.sponsorshipMode,
+    limit: warmup ? 1 : fixture.status.limit,
+    remaining: stage === "enrolled" ? (warmup ? 1 : fixture.status.remaining) : 0,
     active: stage !== "fresh",
     balanceWei: stage === "funded" ? funding.toString() : "0",
     eligibility: stage === "enrolled" ? "eligible" : "activation-required",
@@ -214,7 +221,7 @@ test("fresh activation signs the precise sweep and restores the displayed zero b
   } }));
   await mockAuth(page, fixture.address);
   await page.route("**/api/enroll", async (route) => {
-    expect(route.request().postDataJSON()).toEqual({ invite: "testnet-invite" });
+    expect(route.request().postDataJSON()).toEqual(invite ? { invite } : {});
     stage = "funded";
     await route.fulfill({ json: { ok: true } });
   });
@@ -232,12 +239,34 @@ test("fresh activation signs the precise sweep and restores the displayed zero b
   });
 
   await connectKeyfile(page, fixture);
-  await page.getByLabel("Invite code").fill("testnet-invite");
-  await page.getByRole("button", { name: "Request activation" }).click();
+  const activation = page.getByRole("button", { name: "Request activation" });
+  if (invite) await page.getByLabel("Invite code").fill(invite);
+  await expect(activation).toBeEnabled({ timeout: 8_000 });
+  if (!invite) await expect(page.getByLabel("Invite code")).toHaveCount(0);
+  await activation.click();
   await expect(page.getByText("0.01 PHRS", { exact: true })).toBeVisible();
   await page.getByRole("button", { name: "Sign activation transfer" }).click();
   await expect(page.getByRole("tabpanel", { name: "Guide" }).getByText("0 PHRS", { exact: true })).toBeVisible();
   await expect(page.getByRole("button", { name: "Sign and register" })).toBeEnabled();
+});
+
+test("public onboarding explains when activation funding is unavailable", async ({ page }) => {
+  const fixture = makeFixture();
+  const reason = "The public activation grant budget is currently exhausted.";
+  await page.route("**/api/config", (route) => route.fulfill({ json: {
+    ...fixture.config, sponsorshipMode: "faucet-warmup", sponsorshipPayer: FAUCET_SPONSOR,
+  } }));
+  await page.route("**/api/wallet?**", (route) => route.fulfill({ json: {
+    ...fixture.status, sponsorshipMode: "faucet-warmup", active: false,
+    eligibility: "unavailable", limit: 1, remaining: 0, actions: [
+      { id: "register", eligible: false, reason },
+      { id: "claimBadge", eligible: false, reason: "Badge claims require WelcomeSponsor." },
+    ],
+  } }));
+
+  await connectKeyfile(page, fixture);
+  await expect(page.getByRole("region", { name: "Prepare" }).getByText(reason, { exact: true })).toBeVisible({ timeout: 8_000 });
+  await expect(page.getByRole("button", { name: "Request activation" })).toHaveCount(0);
 });
 
 test("leaving the Guide cancels a registration that is still waiting for a quote", async ({ page }) => {

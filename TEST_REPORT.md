@@ -1,6 +1,16 @@
 # Test report
 
-## Novu-inspired landing and browser warmup
+## Public activation checks
+
+| Check | Result |
+| --- | --- |
+| `npm run test:e2e -- --workers=1` | 25 Chromium tests passed. Browser fixtures exercised fresh public activation and its signed return, private invite activation, and the message shown when activation funding is unavailable. |
+| `npm run test:coverage` | 75 tests passed with 89.90% line and 82.93% branch coverage for the SDK and server. The suite exercised session-authenticated public activation, direct registration quotes for funded active wallets, and concurrent grant and registration requests. |
+| `npm run build` | Compiled the Next.js production build and passed TypeScript checking. |
+| `npm run test:contracts` | 16 tests passed, including 256 fuzz runs. |
+| `npm audit` | The npm registry's advisory endpoint failed to respond on both attempts. |
+
+## Prior landing and invite-only warmup checks
 
 | Check | Result |
 | --- | --- |
@@ -14,11 +24,9 @@ The suite waits for the application document before exercising wallet controls. 
 
 The warmup fixture covers two invites that share the same unsigned transaction fields, bounded retries after an RPC refusal, a finalized rejection, and fee reconciliation across approvals in the same block.
 
-The latest dependency audit retry timed out against npm's advisory endpoint.
-
 ## Production browser verification
 
-Production deployment `dpl_GiA1PV1eRr8R2qHjGP61tFgr51YS` from commit `75d5965` was Ready. `/`, `/demo`, and `/admin` returned HTTP 200. The Atlas-backed API reported `configured: true` and used the public Atlantic RPC. [Hosted demo](https://pharos-welcome.vercel.app/demo) · [Hosted configuration](https://pharos-welcome.vercel.app/api/config)
+The invite-only production deployment `dpl_GiA1PV1eRr8R2qHjGP61tFgr51YS` from commit `75d5965` was Ready. `/`, `/demo`, and `/admin` returned HTTP 200. The Atlas-backed API reported `configured: true` and used the public Atlantic RPC. [Hosted demo](https://pharos-welcome.vercel.app/demo) · [Hosted configuration](https://pharos-welcome.vercel.app/api/config)
 
 The hosted Chromium run unlocked a fresh wallet at `0x1FA487Cc99291E7838d7200814efc7cc2E0F37AE`, redeemed an invite, and signed the balance return and registration. A separate 0.002 PHRS operator top-up finalized before the 0.001 PHRS activation grant. The wallet returned 0.000979 PHRS and reached 0 PHRS before registration. The Guide showed **0 of 1 registrations** remaining after confirmation. [Operator funding](https://atlantic.pharosscan.xyz/tx/0x31c327007c43a6bada2f5b9e3370e1b933e106b87011cd6087b5c63914069293) · [Activation grant](https://atlantic.pharosscan.xyz/tx/0x41762cd490650c8c50c4948e2e0faac79e28f5ea3ba16335a75756967d83b410) · [Balance return](https://atlantic.pharosscan.xyz/tx/0xf01d9f303cc1b80554fc04627ece89db5a2f0b7da31e8439900e70db04e4aacb)
 
@@ -63,13 +71,13 @@ An earlier coverage run timed out in the pending-queue fixture while the build c
 | Feature | Status | Evidence |
 | --- | --- | --- |
 | Sponsor policy, onboarding action, boundary fixture | Implemented, tested, deployed and source-verified | Finalized deployment receipts and explorer records in [DEPLOYMENT.md](DEPLOYMENT.md). |
-| Native transaction signing, voucher, sponsor quote and submission | Implemented and tested. Browser warmup verified on Atlantic. | Public wire-format fixture, local API integration tests, and finalized browser registration. [Browser evidence](evidence/atlantic-browser-warmup.json) |
-| Fresh wallet and preactivated zero-PHRS flows | Both paths tested with browser fixtures. Fresh wallet verified through the hosted Guide and CLI on Atlantic. | The hosted and CLI runs each used a 0.001 PHRS grant and registered an active zero-PHRS wallet with FaucetSponsor. [Hosted proof](#production-browser-verification) · [CLI proof](evidence/atlantic-faucet-registration.json) |
+| Native transaction signing, voucher, sponsor quote and submission | Implemented and tested. Invite-only browser warmup verified on Atlantic. | Public wire-format fixture, local API integration tests, and historical finalized registration. [Invited browser evidence](evidence/atlantic-browser-warmup.json) |
+| Public FaucetSponsor activation and registration | Public activation and registration eligibility tested with fixtures. | The historical invited browser run and CLI warmup each used a 0.001 PHRS grant and registered an active zero-PHRS wallet with FaucetSponsor. [Public activation checks](#public-activation-checks) · [Invited browser proof](#production-browser-verification) · [CLI proof](evidence/atlantic-faucet-registration.json) |
 | Scroll story and action navigation | Implemented and tested locally | Desktop motion, fallback stills, focus, drag and keyboard navigation checked in Chromium. |
 | Guide, Explore gallery, and receipt details | Implemented and tested | Chromium coverage includes keyboard navigation, reduced motion, mobile layout, and pending and failed receipts. |
 | MongoDB persistence | Implemented and verified on Atlas | Sign-in, session durability, topology validation, and multi-client reads. |
 | Sponsor console and indexer | Implemented and verified on Vercel | The owner console read finalized registry and policy values and the cron route processed a batch. Historical settlement, canonical ordering, and recovery tested with fixtures. The dashboard shows the historical index cursor. |
 | WelcomeSponsor pilot and native policy receipts | Pending funded pilot | Atlantic returned `TX_SPONSOR_BELOW_WATER_LEVEL` with 0.001 PHRS locked. The assigned-wallet comparison verified a direct policy denial and FaucetSponsor's revert and control. [Admission evidence](evidence/atlantic-custom-admission.json) · [Assigned wallet evidence](evidence/atlantic-assigned-comparison.json) |
-| Vercel deployment | Production frontend and API verified | The landing page, judge demo, and sponsor console returned HTTP 200 on the Atlas-backed release. [Production checks](#production-browser-verification) |
+| Vercel invite-only deployment | Production frontend and API verified | The landing page, judge demo, and sponsor console returned HTTP 200 on the Atlas-backed release. [Production checks](#production-browser-verification) |
 
 The initial 0.01 PHRS grant funded ordinary contract deployment and setup. The three deployment transactions consumed 0.002502432 PHRS and the four configuration transactions consumed 0.000217932 PHRS. The 0.001 PHRS trial deposit finalized later. [Deployment evidence](evidence/atlantic-deployments.json) · [Trial deposit](evidence/atlantic-custom-admission.json)

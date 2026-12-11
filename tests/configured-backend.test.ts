@@ -15,8 +15,12 @@ import { deployment, settings } from "../src/server/config";
 import { closeDatabase } from "../src/server/db";
 import { activationStatus, enroll, submitSweep } from "../src/server/enrollment";
 import { runSync, transactionRecord } from "../src/server/indexer";
+import { enrollPost } from "../src/server/routes";
+import { createChallenge, sessionCookie, startSession } from "../src/server/session";
 import { broadcast, prepare, walletStatus } from "../src/server/sponsorship";
 import { openTestDatabase } from "./mongo-test";
+
+vi.mock("next/server", async (original) => ({ ...await original<typeof import("next/server")>(), after: vi.fn() }));
 
 const sponsor = getAddress("0x0000000000000000000000000000000000000061");
 const onboarding = getAddress("0x0000000000000000000000000000000000000062");
@@ -208,13 +212,16 @@ function approve(account: typeof a = a) {
   Object.assign(fixture.account(account.address), { active: true, limit: 2 });
 }
 
-async function inviteActivatedWarmupWallets() {
+function usePublicWarmup() {
   vi.stubEnv("DEMO_FAUCET_WARMUP", "1");
+  vi.stubEnv("DEMO_INVITES", "");
   chain = runtime(deployment(settings())!);
+}
+
+function activateWarmupWallets() {
+  usePublicWarmup();
   fixture.account(a.address).active = true;
   fixture.account(b.address).active = true;
-  await enroll(db, chain, a.address, firstInvite);
-  await enroll(db, chain, b.address, secondInvite);
 }
 
 function deferred() {
@@ -224,8 +231,8 @@ function deferred() {
 }
 
 describe("configured native sponsorship (fixture RPC)", () => {
-  it("honors independent quotes when two invited warmup wallets have identical transaction fields", async () => {
-    await inviteActivatedWarmupWallets();
+  it("honors independent quotes when two active warmup wallets have identical transaction fields", async () => {
+    activateWarmupWallets();
     const [first, second] = await Promise.all([
       prepare(db, chain, a.address, "register"), prepare(db, chain, b.address, "register"),
     ]);
@@ -237,8 +244,28 @@ describe("configured native sponsorship (fixture RPC)", () => {
     expect(fixture.submitted).toEqual([firstRaw, secondRaw]);
   });
 
+  it("admits only one pending public registration for a single wallet across database clients", async () => {
+    activateWarmupWallets();
+    const first = await prepare(db, chain, a.address, "register");
+    fixture.account(a.address).nonce++;
+    const second = await prepare(db, chain, a.address, "register");
+    const firstRaw = await signSponsoredTransaction(parseNativeFields(first.transaction), a);
+    const secondRaw = await signSponsoredTransaction(parseNativeFields(second.transaction), a);
+    const other = await openTestDatabase(db.name);
+    try {
+      const results = await Promise.allSettled([broadcast(db, chain, a.address, firstRaw), broadcast(other, chain, a.address, secondRaw)]);
+      expect(results.filter(({ status }) => status === "fulfilled")).toHaveLength(1);
+      expect(results).toContainEqual({ status: "rejected", reason: expect.objectContaining({ code: "transaction_in_progress" }) });
+      expect(fixture.submitted).toHaveLength(1);
+      await expect(broadcast(other, chain, a.address, fixture.submitted[0])).resolves.toEqual({ hash: keccak256(fixture.submitted[0]) });
+      expect(fixture.submitted).toHaveLength(1);
+    } finally {
+      await other.close();
+    }
+  });
+
   it("resubmits the same warmup hash once after a definite RPC refusal and a renewed quote", async () => {
-    await inviteActivatedWarmupWallets();
+    activateWarmupWallets();
     const initial = await prepare(db, chain, a.address, "register");
     const raw = await signSponsoredTransaction(parseNativeFields(initial.transaction), a);
     const hash = keccak256(raw);
@@ -263,7 +290,7 @@ describe("configured native sponsorship (fixture RPC)", () => {
   });
 
   it("stops repeated warmup refusals after two renewed attempts", async () => {
-    await inviteActivatedWarmupWallets();
+    activateWarmupWallets();
     fixture.send = "refused";
     for (let attempt = 0; attempt < 4; attempt++) {
       const quote = await prepare(db, chain, a.address, "register");
@@ -275,7 +302,7 @@ describe("configured native sponsorship (fixture RPC)", () => {
   });
 
   it("reconciles a newly visible finalized rejection without resubmitting it", async () => {
-    await inviteActivatedWarmupWallets();
+    activateWarmupWallets();
     const quote = await prepare(db, chain, a.address, "register");
     const raw = await signSponsoredTransaction(parseNativeFields(quote.transaction), a);
     const hash = keccak256(raw);
@@ -292,10 +319,9 @@ describe("configured native sponsorship (fixture RPC)", () => {
     expect(fixture.submitted).toEqual([raw]);
   });
 
-  it("activates an invited fresh wallet and quotes one zero-PHRS FaucetSponsor registration", async () => {
-    vi.stubEnv("DEMO_FAUCET_WARMUP", "1");
+  it("activates a signed-in fresh wallet without an invite and quotes one zero-PHRS FaucetSponsor registration", async () => {
     vi.stubEnv("DEMO_ACTIVATION_GRANT_WEI", "");
-    chain = runtime(deployment(settings())!);
+    usePublicWarmup();
     fixture.locked = 0n;
     const account = fixture.account(a.address);
 
@@ -303,7 +329,21 @@ describe("configured native sponsorship (fixture RPC)", () => {
       sponsorshipMode: "faucet-warmup", eligibility: "activation-required", remaining: 0,
     });
     await expect(prepare(db, chain, a.address, "register")).rejects.toMatchObject({ code: "action_unavailable" });
-    expect(await enroll(db, chain, a.address, firstInvite)).toEqual({ phase: "funding" });
+    const origin = "https://public-warmup.example";
+    vi.stubEnv("APP_ORIGIN", origin);
+    const { message } = await createChallenge(db, a.address, origin);
+    const token = await startSession(db, a.address, message, await a.signMessage({ message }), origin);
+    const request = (cookie: string) => new Request(`${origin}/api/enroll`, {
+      method: "POST", headers: { origin, cookie, "content-type": "application/json" }, body: "{}",
+    });
+    try {
+      expect((await enrollPost(request(""))).status).toBe(401);
+      const response = await enrollPost(request(sessionCookie(token, origin).split(";")[0]));
+      expect(response.status).toBe(202);
+      expect(await response.json()).toEqual({ phase: "funding" });
+    } finally {
+      await closeDatabase();
+    }
     expect(await runSync(db, chain.config)).toBe("complete");
     expect(account.balance).toBe(parseEther("0.001"));
     const activation = await activationStatus(db, chain, a.address);
@@ -345,6 +385,67 @@ describe("configured native sponsorship (fixture RPC)", () => {
     }
     account.registered = true;
     expect(await walletStatus(db, chain, a.address)).toMatchObject({ used: 1, remaining: 0, eligibility: "exhausted" });
+  });
+
+  it("offers registration to active wallets even without an activation operator or enrollment", async () => {
+    vi.stubEnv("DEMO_OPERATOR_PRIVATE_KEY", "");
+    usePublicWarmup();
+    Object.assign(fixture.account(a.address), { active: true, balance: 1n });
+
+    expect(await walletStatus(db, chain, a.address)).toMatchObject({ balanceWei: "1", eligibility: "eligible", remaining: 1 });
+    expect((await prepare(db, chain, a.address, "register")).transaction.payer).toBe(faucetSponsor.toLowerCase());
+    expect(await walletStatus(db, chain, b.address)).toMatchObject({
+      eligibility: "unavailable", actions: [{ eligible: false, reason: expect.stringMatching(/activation/i) }, { eligible: false }],
+    });
+    expect(await db.collection("enrollment").countDocuments()).toBe(0);
+    expect(fixture.submitted).toEqual([]);
+  });
+
+  it("reserves one public grant concurrently and frees the reservation once its transfer is reflected in the balance", async () => {
+    usePublicWarmup();
+    const grantWithFee = grant + 2n * 21_000n * price;
+    const operatorAccount = fixture.account(operator.address);
+    operatorAccount.balance = grantWithFee;
+    const other = await openTestDatabase(db.name);
+    try {
+      const results = await Promise.allSettled([enroll(db, chain, a.address), enroll(other, chain, b.address)]);
+      expect(results).toContainEqual({ status: "fulfilled", value: { phase: "funding" } });
+      expect(results).toContainEqual({ status: "rejected", reason: expect.objectContaining({ code: "activation_funds" }) });
+      const [funded, waiting] = results[0].status === "fulfilled" ? [a, b] : [b, a];
+      expect(await runSync(db, chain.config)).toBe("complete");
+      expect(fixture.submitted).toHaveLength(1);
+      expect(await activationStatus(db, chain, funded.address)).toMatchObject({ phase: "sweep" });
+      expect(await walletStatus(other, chain, waiting.address)).toMatchObject({ eligibility: "unavailable" });
+
+      operatorAccount.balance = grantWithFee;
+      await expect(enroll(other, chain, waiting.address)).resolves.toEqual({ phase: "funding" });
+      expect(await runSync(db, chain.config)).toBe("complete");
+      expect(fixture.submitted).toHaveLength(2);
+    } finally {
+      await other.close();
+    }
+  });
+
+  it("skips a pending public grant if the wallet activates before the funding worker signs", async () => {
+    usePublicWarmup();
+    expect(await enroll(db, chain, a.address)).toEqual({ phase: "funding" });
+    Object.assign(fixture.account(a.address), { active: true, balance: 1n });
+
+    expect(await runSync(db, chain.config)).toBe("complete");
+    expect(fixture.submitted).toEqual([]);
+    expect(await walletStatus(db, chain, a.address)).toMatchObject({ eligibility: "eligible", remaining: 1 });
+  });
+
+  it("allows independent activation after a prior public grant was definitively refused", async () => {
+    usePublicWarmup();
+    expect(await enroll(db, chain, a.address)).toEqual({ phase: "funding" });
+    fixture.send = "refused";
+    expect(await runSync(db, chain.config)).toBe("complete");
+    expect(await activationStatus(db, chain, a.address)).toMatchObject({ phase: "failed" });
+    Object.assign(fixture.account(a.address), { active: true, balance: 1n });
+
+    expect(await walletStatus(db, chain, a.address)).toMatchObject({ eligibility: "eligible", remaining: 1 });
+    expect((await prepare(db, chain, a.address, "register")).transaction.payer).toBe(faucetSponsor.toLowerCase());
   });
 
   it("reports an unfunded vault before prompting new wallets to activate or use an invite", async () => {

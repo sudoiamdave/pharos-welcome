@@ -153,7 +153,7 @@ export function WelcomeLanding() {
             <article className={styles.activation}>
               <p className={styles.chapterNumber} aria-hidden="true">01 /</p>
               <h2 id="activation-heading" tabIndex={-1}>Activate once.</h2>
-              <p>Atlantic checks whether your wallet is active. If you have a demo invite, you can request a one-time activation grant.</p>
+              <p>If your test wallet is new, request a one-time PHRS grant to activate it on Atlantic. Then sign a transfer to return the unused PHRS.</p>
             </article>
             <article className={styles.sponsorship} id="sponsorship-chapter">
               <p className={styles.chapterNumber} aria-hidden="true">02 /</p>

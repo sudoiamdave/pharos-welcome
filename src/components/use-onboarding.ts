@@ -127,10 +127,10 @@ export function useOnboarding() {
     }
   }
 
-  async function enroll(invite: string) {
+  async function enroll(invite?: string) {
     await run("Preparing your wallet…", async (stillConnected) => {
       if (!stillConnected()) return;
-      await api("/api/enroll", { invite });
+      await api("/api/enroll", invite === undefined ? {} : { invite });
     });
   }
 

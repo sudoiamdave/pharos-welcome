@@ -68,20 +68,24 @@ forge verify-contract --show-standard-json-input <FIXTURE_ADDRESS> contracts/Bou
 
 ## Run the production app
 
-Copy the values named in `.env.example` to `.env.local`. Use the manifest's sponsor, onboarding, and sponsor deployment block. Set `MONGODB_URI` to MongoDB Atlas or a local MongoDB replica set, run `npm run db:init`, and generate one random invitation per judge. Set `WELCOME_VAULT_MIN_WEI` and `WELCOME_VAULT_FEE_CAP_WEI` to the minimum and fee cap verified by the pilot. Quote issuance requires the live registry fee cap to match this setting. Give judges their invite and the `/demo` URL. The source can also run locally with the same setup.
+Copy the values named in `.env.example` to `.env.local`. Use the manifest's sponsor, onboarding, and sponsor deployment block. Set `MONGODB_URI` to MongoDB Atlas or a local MongoDB replica set, then run `npm run db:init`. Choose the sponsorship mode and share the `/demo` URL. The source can also run locally with the same setup.
 
 ```sh
 npm run build
 npm start
 ```
 
-### Invite-only browser warmup
+### Public FaucetSponsor registration
 
-Set `DEMO_FAUCET_WARMUP=1` and supply `DEMO_INVITES` as a comma-separated list of private random codes. Hold ordinary PHRS in the configured demo operator wallet for the activation transfer. The default grant is 0.001 PHRS in warmup mode. Budget 0.001042 PHRS of operator balance for the default grant and its maximum first-transfer fee at a 1 gwei base fee. The confirmed balance return replenishes the grant after paying its own transfer fee.
+Set `DEMO_FAUCET_WARMUP=1` to enable public registration via wallet sign-in. An already-active, unregistered Atlantic EOA can go straight to registration at its current PHRS balance when FaucetSponsor is available.
 
-The Guide accepts one invite per wallet per mode. Once the wallet is active and holds zero PHRS, it can sign a native registration on the configured WelcomeOnboarding contract. The backend validates the registration against the campaign FaucetSponsor and reconciles the finalized approval and registry debit. The Guide displays registration eligibility from the onboarding contract. Warmup fees are recorded separately from WelcomeSponsor spending. [FaucetSponsor](https://atlantic.pharosscan.xyz/address/0x0873E89858D3B08da1B7Bd63a8846a12FfdB1356) · [Judge steps](DEMO_SCRIPT.md)
+To fund fresh wallets, set `DEMO_OPERATOR_PRIVATE_KEY` to the demo enroller's EOA key and fund that wallet with PHRS. The default warmup grant is 0.001 PHRS. Budget 0.001042 PHRS for the default grant and its maximum first-transfer fee at a 1 gwei base fee. The server checks the operator's balance after accounting for grants and fees reserved for pending funding transfers. Each fresh wallet signs its own return transfer. The unused grant replenishes the operator when the transfer confirms, and the Guide then offers registration at 0 PHRS.
 
-Omit `DEMO_FAUCET_WARMUP` or set it to `0` to use WelcomeSponsor vouchers and quotas. Let outstanding grants and balance returns settle before switching modes. Follow the funded pilot procedure before enabling WelcomeSponsor actions.
+The Guide reads one-time registration eligibility from WelcomeOnboarding. The backend validates the native call against the campaign FaucetSponsor and reconciles the finalized approval and registry debit. Warmup fees are recorded separately from WelcomeSponsor spending. [FaucetSponsor](https://atlantic.pharosscan.xyz/address/0x0873E89858D3B08da1B7Bd63a8846a12FfdB1356) · [Judge steps](DEMO_SCRIPT.md)
+
+### Private WelcomeSponsor demo
+
+Omit `DEMO_FAUCET_WARMUP` or set it to `0` to use WelcomeSponsor vouchers and quotas. Supply one random invite per judge in the comma-separated `DEMO_INVITES` setting. Set `WELCOME_VAULT_MIN_WEI` and `WELCOME_VAULT_FEE_CAP_WEI` to the minimum and fee cap verified by the funded pilot. Quote issuance requires the live registry fee cap to match this setting. Let outstanding grants and returns settle before switching modes.
 
 ### WelcomeSponsor admission trial
 
@@ -89,7 +93,7 @@ The first 0.001 PHRS deposit and Account A's one-attempt grant finalized. The li
 
 ### Verify a hosted registration
 
-Pass the finalized activation grant, balance return, and registration hashes in that order. Use the deployment manifest for the app that issued the grant.
+The command below verifies the historical invite-only browser run. Pass the finalized activation grant, balance return, and registration hashes in that order. Use the deployment manifest for the app that issued the grant.
 
 ```sh
 npm run verify:atlantic -- --hosted-proof \
@@ -115,7 +119,7 @@ The verifier reads finalized receipts, payer approvals, account balances, regist
 
 ## Vercel hosting
 
-Production deployment `dpl_GiA1PV1eRr8R2qHjGP61tFgr51YS` from commit `75d5965` was Ready. The public origin is `https://pharos-welcome.vercel.app`. The landing page, judge demo, and sponsor console each returned HTTP 200. The Atlas-backed app reported `configured: true` and used the public Atlantic RPC. [Hosted app](https://pharos-welcome.vercel.app) · [Judge demo](https://pharos-welcome.vercel.app/demo) · [Hosted configuration](https://pharos-welcome.vercel.app/api/config)
+The invite-only production deployment `dpl_GiA1PV1eRr8R2qHjGP61tFgr51YS` from commit `75d5965` was Ready. The public origin is `https://pharos-welcome.vercel.app`. The landing page, judge demo, and sponsor console each returned HTTP 200. The Atlas-backed app reported `configured: true` and used the public Atlantic RPC. [Hosted app](https://pharos-welcome.vercel.app) · [Judge demo](https://pharos-welcome.vercel.app/demo) · [Hosted configuration](https://pharos-welcome.vercel.app/api/config)
 
 Deployment `dpl_5DWzkqDiWThoAz4oq1Bh38jCF9am` from commit `1137f30` became Ready and the production judge page served the verified browser receipt. [Judge demo](https://pharos-welcome.vercel.app/demo)
 
@@ -143,13 +147,13 @@ Set these server-side variables in the intended Vercel environment.
 | `MONGODB_URI` | The authenticated Atlas `mongodb+srv://` connection string using TLS. |
 | `MONGODB_DB` | The environment's database name. The default is `pharos_welcome`. |
 | `CRON_SECRET` | A random secret for the indexer route. Vercel sends it as a bearer token. |
-| Atlantic and app settings | Use the addresses, sponsor deployment block, Atlantic RPC, pilot-verified vault floor and fee cap, operator and issuer keys, and invite codes described above. |
+| Atlantic and app settings | Use the contract addresses, sponsor deployment block, Atlantic RPC, and settings for the chosen sponsorship mode. |
 
 Use separate databases and separate Atlantic sponsor deployments with dedicated operators for writable preview and production environments. Nonce reservations and worker leases are scoped to the database. A preview that needs only the interface can omit `ATLANTIC_RPC_URL`. Add the deployment's outbound network access in Atlas before running the hosted smoke test. The hosted runtime returns a storage error when its shared database is missing or unavailable. [MongoDB Atlas driver connections](https://www.mongodb.com/docs/drivers/node/current/connect/connection-targets/) · [Atlas IP access lists](https://www.mongodb.com/docs/atlas/security/ip-access-list/)
 
 Active wallet, admin, and transaction requests schedule a bounded indexer batch. A shared lease allows one worker per deployment namespace and persists progress across invocations. The production schedule in `vercel.json` calls `/api/cron/indexer` daily for limited progress during inactivity. Active traffic schedules more frequent batches. An invocation returns `complete`, `skipped` when another worker holds the lease or the job is cooling down, or `retry` when processing should resume on the next call. [Vercel Cron](https://vercel.com/docs/cron-jobs)
 
-After deploying, open the app at the configured origin. Exercise sign-in, invite redemption, and reopening a pending transaction from a new browser session. Check that the receipt and attribution progress through the shared database, then verify the transaction in Atlantic Explorer.
+After deploying, open the app at the configured origin. For public warmup, exercise sign-in, fresh activation and return, and direct registration with an already-active wallet. For the private demo, exercise invite redemption. Reopen a pending transaction from a new session and verify its receipt and fee attribution in the app and Atlantic Explorer.
 
 For the public Vercel Hobby deployment, Atlas documents `0.0.0.0/0` in the dedicated Pharos Welcome project's IP access list because Vercel uses dynamic outbound addresses. Keep the database-scoped credentials and the TLS SRV connection. A hosted request to `/api/config` must return HTTP 200 with `configured: true` before testing wallet sign-in. [Atlas Vercel access lists](https://www.mongodb.com/docs/atlas/reference/partner-integrations/vercel/#std-label-vercel-access-lists) · [Hosted configuration check](https://pharos-welcome.vercel.app/api/config)
 

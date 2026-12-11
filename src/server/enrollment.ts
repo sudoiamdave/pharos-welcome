@@ -1,4 +1,4 @@
-import type { ObjectId } from "mongodb";
+import type { ClientSession, ObjectId } from "mongodb";
 import { encodeFunctionData, isAddressEqual, keccak256, type Address, type Hex } from "viem";
 import { onboardingAbi, sponsorAbi } from "../lib/contracts";
 import type { ActivationState } from "../lib/model";
@@ -22,6 +22,7 @@ type OperatorOperation = {
   network: string; wallet: Address; purpose: Purpose; sender: Address; nonce: number; raw: Hex; hash: Hex;
 };
 const transferGas = 21_000n;
+const activationFundsMessage = "There isn't enough available PHRS for a new activation grant. Already-active wallets can still register.";
 
 function validateGrant(grant: bigint, price: bigint | null): asserts price is bigint {
   if (!price || price <= 0n) throw new ApiError(503, "fee_unavailable", "Atlantic did not report a base fee.");
@@ -62,8 +63,6 @@ async function receiptState(chain: Runtime, hash: Hex, block: bigint): Promise<"
 }
 
 async function prepareOperation(db: Database, chain: Runtime, lease: SyncLease, wallet: Address, purpose: Purpose, grant: bigint) {
-  const existing = await operation(db, chain, wallet, purpose);
-  if (existing) return existing;
   const signer = await operatorWallet(chain);
   const [nonce, block] = await Promise.all([
     chain.client.getTransactionCount({ address: signer.address, blockTag: "pending" }),
@@ -98,8 +97,49 @@ async function prepareOperation(db: Database, chain: Runtime, lease: SyncLease, 
 
 async function checkWarmupFunding(chain: Runtime, operator: Address, grant: bigint, fee: bigint) {
   if (await chain.client.getBalance({ address: operator }) < grant + 2n * transferGas * fee) {
-    throw new ApiError(503, "activation_funds", "The demo operator needs PHRS for the activation grant.");
+    throw new ApiError(503, "activation_funds", activationFundsMessage);
   }
+}
+
+async function hasUnreservedWarmupFunding(
+  db: Database, chain: Runtime, operator: Address, blockNumber: bigint, fee: bigint, session?: ClientSession,
+) {
+  const [balance, nonce] = await Promise.all([
+    chain.client.getBalance({ address: operator, blockNumber }),
+    chain.client.getTransactionCount({ address: operator, blockNumber }),
+  ]);
+  const maxTransferFee = 2n * transferGas * fee;
+  let remaining = balance - chain.config.grant - maxTransferFee;
+  if (remaining < 0n) return false;
+
+  // Transfers below the nonce at this block are already reflected in its balance.
+  const outstanding = db.collection<Enrollment>("enrollment").aggregate<{ grant: string }>([
+    { $match: { network: enrollmentNetwork(chain), completed: 0, funded: 1 } },
+    { $lookup: {
+      from: "operator_operations", localField: "wallet", foreignField: "wallet", as: "confirmedFunding",
+      pipeline: [{ $match: { network: chain.config.network, purpose: "warmup-fund", sender: operator, nonce: { $lt: nonce } } }],
+    } },
+    { $match: { confirmedFunding: { $size: 0 } } },
+    { $project: { _id: 0, grant: 1 } },
+  ], { session });
+  for await (const row of outstanding) {
+    remaining -= BigInt(row.grant) + maxTransferFee;
+    if (remaining < 0n) return false;
+  }
+  return true;
+}
+
+export async function warmupActivationIssue(db: Database, chain: Runtime, head: { number: bigint; baseFeePerGas: bigint | null }) {
+  const { operator, grant } = chain.config;
+  if (!operator) return "App-funded activation is unavailable. Already-active wallets can still register.";
+  const price = head.baseFeePerGas;
+  try {
+    validateGrant(grant, price);
+  } catch (error) {
+    if (error instanceof ApiError) return error.message;
+    throw error;
+  }
+  if (!await hasUnreservedWarmupFunding(db, chain, operator.address, head.number, price)) return activationFundsMessage;
 }
 
 async function reserveEnrollment(db: Database, row: Enrollment, ceiling?: bigint) {
@@ -129,33 +169,45 @@ function enrollmentRow(chain: Runtime, wallet: Address, invite: string, active: 
   };
 }
 
-async function enrollWarmup(db: Database, chain: Runtime, wallet: Address, invite: string, operator: Address): Promise<ActivationState> {
+async function enrollWarmup(db: Database, chain: Runtime, wallet: Address): Promise<ActivationState> {
+  await checkChain(chain);
   const head = await chain.client.getBlock({ blockTag: "latest" });
   const [active, balance, code, registered, ready] = await Promise.all([
     exists(chain, wallet, tag(head.number)), chain.client.getBalance({ address: wallet, blockNumber: head.number }),
-    chain.client.getCode({ address: wallet }),
+    chain.client.getCode({ address: wallet, blockNumber: head.number }),
     chain.client.readContract({ address: chain.config.onboarding, abi: onboardingAbi, functionName: "registered",
       args: [wallet], blockNumber: head.number }),
     faucetAvailable(chain, head),
   ]);
   if (code && code !== "0x") throw new ApiError(400, "unsupported_wallet", "Use a dedicated Atlantic signing wallet.");
-  if (registered || balance !== 0n) throw new ApiError(409, "warmup_ineligible", "Use an unregistered wallet with 0 PHRS for the warmup.");
-  if (!ready) throw new ApiError(409, "sponsor_unavailable", "FaucetSponsor is unavailable. Your invite can be used when sponsorship resumes.");
-  if (!active) {
-    const price = head.baseFeePerGas;
+  if (registered) throw new ApiError(409, "warmup_ineligible", "This wallet has already registered.");
+  if (!ready) throw new ApiError(409, "sponsor_unavailable", "FaucetSponsor is temporarily unavailable.");
+  if (active) return { phase: "complete" };
+  if (balance !== 0n) throw new ApiError(409, "activation_in_progress", "Wait for Atlantic to confirm your wallet activation.");
+
+  const operator = await operatorWallet(chain);
+  // Keep the existing unique enrollment index and private invite records.
+  const row = enrollmentRow(chain, wallet, `public-warmup:${wallet.toLowerCase()}`, false);
+  const enrollments = db.collection<Enrollment>("enrollment");
+  return db.transaction(`enrollment:${row.network}`, async (session) => {
+    if (await enrollments.findOne({ network: row.network, wallet }, { session })) return { phase: "funding" };
+    const fundingHead = await finalizedBlock(chain);
+    const price = fundingHead.baseFeePerGas;
     validateGrant(chain.config.grant, price);
-    await checkWarmupFunding(chain, operator, chain.config.grant, price);
-  }
-  await reserveEnrollment(db, enrollmentRow(chain, wallet, invite, active));
-  return { phase: active ? "complete" : "funding" };
+    if (!await hasUnreservedWarmupFunding(db, chain, operator.address, fundingHead.number, price, session)) {
+      throw new ApiError(503, "activation_funds", activationFundsMessage);
+    }
+    await enrollments.insertOne(row, { session });
+    return { phase: "funding" };
+  });
 }
 
-export async function enroll(db: Database, chain: Runtime, wallet: Address, invite: string): Promise<ActivationState> {
+export async function enroll(db: Database, chain: Runtime, wallet: Address, invite?: string): Promise<ActivationState> {
   const network = enrollmentNetwork(chain);
   if (await load(db, chain, wallet)) return { phase: "enrolling" };
-  if (!chain.config.invites.includes(invite)) throw new ApiError(403, "invalid_invite", "Enter a valid demo invite.");
-  const operator = await operatorWallet(chain);
-  if (chain.config.faucetWarmup) return enrollWarmup(db, chain, wallet, invite, operator.address);
+  if (chain.config.faucetWarmup) return enrollWarmup(db, chain, wallet);
+  if (!invite || !chain.config.invites.includes(invite)) throw new ApiError(403, "invalid_invite", "Enter a valid demo invite.");
+  await operatorWallet(chain);
   const enrollments = db.collection<Enrollment>("enrollment");
   const completed = await enrollments.countDocuments({ network, completed: 1 });
   const head = await chain.client.getBlock({ blockTag: "latest" });
@@ -302,7 +354,9 @@ async function progressEnrollment(db: Database, chain: Runtime, lease: SyncLease
   ));
   if (row.funded) {
     const purpose = fundingPurpose(chain);
-    const funding = await prepareOperation(db, chain, lease, wallet, purpose, BigInt(row.grant));
+    const previous = await operation(db, chain, wallet, purpose);
+    if (!previous && purpose === "warmup-fund" && await exists(chain, wallet)) return finish(1);
+    const funding = previous ?? await prepareOperation(db, chain, lease, wallet, purpose, BigInt(row.grant));
     const status = await receiptState(chain, funding.hash, block);
     if (status === "failed") return finish(2);
     if (status === "pending") {
@@ -331,7 +385,7 @@ async function progressEnrollment(db: Database, chain: Runtime, lease: SyncLease
   if (chain.config.faucetWarmup) return finish(1);
   const [limit] = await quota(chain, wallet, block);
   if (limit > 0) return finish(1);
-  const grant = await prepareOperation(db, chain, lease, wallet, "enroll", 0n);
+  const grant = await operation(db, chain, wallet, "enroll") ?? await prepareOperation(db, chain, lease, wallet, "enroll", 0n);
   const granted = await receiptState(chain, grant.hash, block);
   if (granted === "pending") await submitOperator(db, chain, lease, wallet, "enroll", grant);
   else await finish(granted === "success" ? 1 : 2);
