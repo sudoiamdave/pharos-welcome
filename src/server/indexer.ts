@@ -1,6 +1,6 @@
 import type { ClientSession, ObjectId, WithId } from "mongodb";
 import { decodeEventLog, getAddress, isAddress, isAddressEqual, zeroAddress, type Address, type Hex } from "viem";
-import { actionFunctions, onboardingAbi, registryAbi, sponsorAbi } from "../lib/contracts";
+import { actionFunctions, onboardingAbi, playgroundAbi, playgroundCall, registryAbi, sponsorAbi } from "../lib/contracts";
 import type { ActionId, AdminData, TransactionRecord, TransactionStatus } from "../lib/model";
 import {
   checkChain, finalizedBlock, historicalBalance, lockedBalance, rawReceipt, rawTransaction, runtime, submission, tag,
@@ -39,15 +39,18 @@ function same(left: string | null | undefined, right: string | null | undefined)
   return typeof left === "string" && typeof right === "string" && left.toLowerCase() === right.toLowerCase();
 }
 
-function logEvent(log: RawLog, name: "sponsor" | "onboarding") {
+const eventAbis = { sponsor: sponsorAbi, onboarding: onboardingAbi, playground: playgroundAbi } as const;
+
+function logEvent(log: RawLog, name: keyof typeof eventAbis) {
   try {
-    return decodeEventLog({ abi: name === "sponsor" ? sponsorAbi : onboardingAbi, data: log.data, topics: log.topics });
+    return decodeEventLog({ abi: eventAbis[name], data: log.data, topics: log.topics });
   } catch {
     return null;
   }
 }
 
 function actionFor(chain: Runtime, tx: RawTransaction): ActionId | "other" {
+  if (same(tx.to, chain.config.playground) && tx.input === playgroundCall.selector) return "runTest";
   if (!same(tx.to, chain.config.onboarding)) return "other";
   if (tx.input === actionFunctions.register.selector) return "register";
   if (tx.input === actionFunctions.claimBadge.selector) return "claimBadge";
@@ -56,10 +59,11 @@ function actionFor(chain: Runtime, tx: RawTransaction): ActionId | "other" {
 
 function eventMatches(chain: Runtime, tx: RawTransaction, receipt: RawReceipt, action: ActionId | "other"): boolean {
   if (action === "other") return true;
-  const expected = action === "register" ? "Registered" : "WelcomeBadgeClaimed";
+  const contract = action === "runTest" ? "playground" : "onboarding";
+  const expected = action === "runTest" ? "TestRun" : action === "register" ? "Registered" : "WelcomeBadgeClaimed";
   return receipt.logs.some((log) => {
-    if (!same(log.address, chain.config.onboarding)) return false;
-    const event = logEvent(log, "onboarding");
+    if (!same(log.address, chain.config[contract])) return false;
+    const event = logEvent(log, contract);
     return event?.eventName === expected && same(event.args.wallet, tx.from);
   });
 }
@@ -139,6 +143,11 @@ async function logs(chain: Runtime, addresses: Address[], from: bigint, to: bigi
   return chain.request<RawLog[]>("eth_getLogs", [{ address: addresses, fromBlock: tag(from), toBlock: tag(to) }]);
 }
 
+function applicationAddresses(chain: Runtime) {
+  const { sponsor, onboarding, playground } = chain.config;
+  return playground ? [sponsor, onboarding, playground] : [sponsor, onboarding];
+}
+
 function blockMetadata(chain: Runtime, source: RawLog[]) {
   const network = chain.config.network;
   const registrations: Registration[] = [];
@@ -162,6 +171,7 @@ function blockMetadata(chain: Runtime, source: RawLog[]) {
 
 function relevant(log: RawLog, chain: Runtime): boolean {
   if (same(log.address, chain.config.sponsor)) return logEvent(log, "sponsor")?.eventName === "SponsorshipApproved";
+  if (same(log.address, chain.config.playground)) return logEvent(log, "playground")?.eventName === "TestRun";
   return same(log.address, chain.config.onboarding) && logEvent(log, "onboarding") !== null;
 }
 
@@ -184,8 +194,9 @@ async function observedTransaction(db: Database, chain: Runtime, hash: Hex, bloc
   const pending = (await db.collection<Operation>("operations").findOne(
     { network: chain.config.network, hash }, { projection: { action: 1, _id: 0 } },
   ))?.action;
-  const action = pending ?? actionFor(chain, tx);
-  const faucet = action === "register" && actionFor(chain, tx) === "register" && BigInt(tx.value) === 0n
+  const exactAction = actionFor(chain, tx);
+  const action = pending ?? exactAction;
+  const faucet = action === exactAction && (action === "register" || action === "runTest") && BigInt(tx.value) === 0n
     && same(tx.payer, FAUCET_SPONSOR) && (!receipt.payer || same(receipt.payer, FAUCET_SPONSOR));
   const observation = await observe(chain, tx, receipt, block, count, pending, faucet);
   return { hash, tx, receipt, observation, action, faucet };
@@ -240,7 +251,7 @@ async function indexBlock(db: Database, chain: Runtime, lease: SyncLease, block:
   lease.signal.throwIfAborted();
   const [header, source] = await Promise.all([
     chain.client.getBlock({ blockNumber: block }),
-    knownLogs ?? logs(chain, [chain.config.sponsor, chain.config.onboarding], block, block),
+    knownLogs ?? logs(chain, applicationAddresses(chain), block, block),
   ]);
   if (source.some((log) => !same(log.blockHash, header.hash) || BigInt(log.blockNumber) !== block)) {
     throw new Error("Canonical logs unavailable");
@@ -277,7 +288,7 @@ async function indexBlock(db: Database, chain: Runtime, lease: SyncLease, block:
       blockNumber: String(block), timestamp,
       ...(outcome.payer === "unresolved" ? { note: "The fee could not be reconciled with available Atlantic records." } : {}),
       ...(outcome.status === "failed" && observation.success && !observation.applicationEvent
-        ? { note: "The expected onboarding event was absent from the receipt." } : {}),
+        ? { note: "The expected action event was absent from the receipt." } : {}),
     };
     return { network, hash, wallet, record, block: blockNumber, canonical_approval: approval, settlement: approval ? evidence : null };
   });
@@ -303,7 +314,7 @@ async function backfill(db: Database, chain: Runtime, lease: SyncLease, finalize
   const start = (await getCursor(db, network) ?? (chain.config.deployBlock - 1n)) + 1n;
   if (start > finalized) return;
   const end = start + 255n < finalized ? start + 255n : finalized;
-  const source = await logs(chain, [chain.config.sponsor, chain.config.onboarding], start, end);
+  const source = await logs(chain, applicationAddresses(chain), start, end);
   const blocks = new Map<bigint, RawLog[]>();
   for (const log of source) {
     const number = BigInt(log.blockNumber);

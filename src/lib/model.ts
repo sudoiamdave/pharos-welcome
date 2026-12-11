@@ -1,6 +1,6 @@
 import type { Address, Hex } from "viem";
 
-export type ActionId = "register" | "claimBadge";
+export type ActionId = "register" | "claimBadge" | "runTest";
 export type SponsorshipMode = "welcome" | "faucet-warmup";
 
 export type AppConfig = {
@@ -10,6 +10,7 @@ export type AppConfig = {
   explorerUrl: string;
   sponsor: Address | null;
   onboarding: Address | null;
+  playground?: Address | null;
   registry: Address;
   funder?: Address | null;
   sponsorshipMode?: SponsorshipMode;
@@ -48,6 +49,7 @@ export type WalletStatus = {
   active: boolean;
   registered: boolean;
   hasBadge: boolean;
+  playground?: { limit: number; used: number; remaining: number };
   remaining: number;
   limit: number;
   used: number;

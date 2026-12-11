@@ -47,6 +47,24 @@ The equivalent npm entry points are `npm run deploy:atlantic`, `npm run verify:a
 
 Review `deployments/atlantic.json` and the pilot and boundary JSON files under `evidence/`. Require recorded confirmation, exact fee reconciliation, and a successful B control before treating the demonstration as live. Preserve those public artifacts alongside the fee write-up in the submission. Compare historical registry balances around the receipt block when reproducing fee evidence.
 
+## Deploy the playground companion
+
+Use the existing manifest and set `ATLANTIC_OPERATOR_KEY` to its deployment owner, funded with PHRS for contract creation.
+
+```sh
+forge build
+npm run deploy:atlantic -- --playground
+npm run verify:contracts
+```
+
+The deploy command binds `SponsoredPlayground` to the manifest's `WelcomeOnboarding`, waits for finality, and adds `playground` and `transactions.playgroundDeploy` to the same manifest. The verifier compares the finalized creation input, including the onboarding constructor argument, and runtime bytecode against the Foundry build. For runtime bytecode, it masks compiler-declared immutable positions. The Atlantic playground deployment and test receipts are pending. [Deployment manifest](deployments/atlantic.json) · [Playground checks](TEST_REPORT.md#playground-checks)
+
+After a wallet registers and completes its first two test calls at 0 PHRS, use those three finalized hashes to reproduce fee attribution and the on-chain counter increments.
+
+```sh
+npm run verify:atlantic -- --playground-proof "$REGISTRATION_HASH" "$FIRST_TEST_HASH" "$SECOND_TEST_HASH"
+```
+
 ## FaucetSponsor onboarding warmup
 
 Use `npm run verify:atlantic -- --faucet-register` with the deployment owner key and `ATLANTIC_WARMUP_KEY`. Use a new evidence directory for a reproduction. The command checks the campaign FaucetSponsor's policy, sends a 0.001 PHRS activation grant, and sweeps the leftover balance back to the funder. It then sends the exact registration call from the active zero-PHRS wallet and records the finalized receipt, sender balances, application event, and isolated registry debit. At 1 gwei, budget 0.001021 PHRS for the grant and its first transfer. The grant and sweep fees total 0.000042 PHRS when both use 21,000 gas at that rate.
@@ -57,13 +75,14 @@ The confirmed run returned 0.000979 PHRS of the grant. The activation and sweep 
 
 ## Verify contract source
 
-Compile with Foundry using the pinned compiler and EVM version in `foundry.toml`. For each deployment, generate the standard JSON input below, substituting its actual address. Select compiler 0.8.30, then submit the input and the contract selection in Atlantic Explorer. Supply the recorded constructor arguments for the sponsor if the verifier requests them. Confirm the published source on each address page. [Atlantic Explorer verifier](https://atlantic.pharosscan.xyz/verify-contract)
+Compile with Foundry using the pinned compiler and EVM version in `foundry.toml`. For each deployed contract, generate the standard JSON input below, substituting its actual address. Select compiler 0.8.30, then submit the input and the contract selection in Atlantic Explorer. If requested, supply the recorded WelcomeSponsor constructor arguments or the onboarding address used to create SponsoredPlayground. Confirm the published source on each address page. [Atlantic Explorer verifier](https://atlantic.pharosscan.xyz/verify-contract)
 
 ```sh
 mkdir -p data
 forge verify-contract --show-standard-json-input <SPONSOR_ADDRESS> contracts/WelcomeSponsor.sol:WelcomeSponsor > data/WelcomeSponsor.standard.json
 forge verify-contract --show-standard-json-input <ONBOARDING_ADDRESS> contracts/WelcomeOnboarding.sol:WelcomeOnboarding > data/WelcomeOnboarding.standard.json
 forge verify-contract --show-standard-json-input <FIXTURE_ADDRESS> contracts/BoundaryFixture.sol:BoundaryFixture > data/BoundaryFixture.standard.json
+forge verify-contract --show-standard-json-input <PLAYGROUND_ADDRESS> contracts/SponsoredPlayground.sol:SponsoredPlayground > data/SponsoredPlayground.standard.json
 ```
 
 ## Run the production app
@@ -83,6 +102,8 @@ To fund fresh wallets, set `DEMO_OPERATOR_PRIVATE_KEY` to the demo enroller's EO
 
 The Guide reads one-time registration eligibility from WelcomeOnboarding. The backend validates the native call against the campaign FaucetSponsor and reconciles the finalized approval and registry debit. Warmup fees are recorded separately from WelcomeSponsor spending. [FaucetSponsor](https://atlantic.pharosscan.xyz/address/0x0873E89858D3B08da1B7Bd63a8846a12FfdB1356) · [Judge steps](DEMO_SCRIPT.md)
 
+The Guide offers the test after registration when a playground is configured. If `WELCOME_ONBOARDING_ADDRESS` matches the published manifest, leave `WELCOME_PLAYGROUND_ADDRESS` unset to use the manifest's playground. For a different onboarding deployment, set `WELCOME_PLAYGROUND_ADDRESS` to its finalized companion. Check that the companion's `onboarding()` matches `WELCOME_ONBOARDING_ADDRESS`. [Companion deployment](#deploy-the-playground-companion)
+
 ### Private WelcomeSponsor demo
 
 Omit `DEMO_FAUCET_WARMUP` or set it to `0` to use WelcomeSponsor vouchers and quotas. Supply one random invite per judge in the comma-separated `DEMO_INVITES` setting. Set `WELCOME_VAULT_MIN_WEI` and `WELCOME_VAULT_FEE_CAP_WEI` to the minimum and fee cap verified by the funded pilot. Quote issuance requires the live registry fee cap to match this setting. Let outstanding grants and returns settle before switching modes.
@@ -93,7 +114,7 @@ The first 0.001 PHRS deposit and Account A's one-attempt grant finalized. The li
 
 ### Verify a hosted registration
 
-The command below verifies the public browser run. Pass the finalized activation grant, balance return, and registration hashes in that order. Use the deployment manifest for the app that issued the grant.
+The command below verifies the earlier public registration run. Pass the finalized activation grant, balance return, and registration hashes in that order. Use the deployment manifest for the app that issued the grant.
 
 ```sh
 ATLANTIC_EVIDENCE_DIR="$(mktemp -d)" npm run verify:atlantic -- --hosted-proof \
@@ -119,7 +140,7 @@ The verifier reads finalized receipts, payer approvals, account balances, regist
 
 ## Vercel hosting
 
-The public production deployment `dpl_FPSBgDZLpRyT1LrArjLGsuX5ceXz` from commit `4b25405` became Ready at `https://pharos-welcome.vercel.app`. The hosted Guide accepted an activation request with an empty JSON body and completed a zero-PHRS FaucetSponsor registration. [Hosted demo](https://pharos-welcome.vercel.app/demo) · [Browser and Atlantic evidence](evidence/atlantic-browser-public-warmup.json)
+The earlier public registration deployment `dpl_FPSBgDZLpRyT1LrArjLGsuX5ceXz` from commit `4b25405` became Ready at `https://pharos-welcome.vercel.app`. The hosted Guide accepted an activation request with an empty JSON body and completed a zero-PHRS FaucetSponsor registration. [Hosted demo](https://pharos-welcome.vercel.app/demo) · [Browser and Atlantic evidence](evidence/atlantic-browser-public-warmup.json)
 
 The invite-only production deployment `dpl_GiA1PV1eRr8R2qHjGP61tFgr51YS` from commit `75d5965` was Ready. The public origin is `https://pharos-welcome.vercel.app`. The landing page, judge demo, and sponsor console each returned HTTP 200. The Atlas-backed app reported `configured: true` and used the public Atlantic RPC. [Hosted app](https://pharos-welcome.vercel.app) · [Judge demo](https://pharos-welcome.vercel.app/demo) · [Hosted configuration](https://pharos-welcome.vercel.app/api/config)
 
@@ -155,7 +176,7 @@ Use separate databases and separate Atlantic sponsor deployments with dedicated 
 
 Active wallet, admin, and transaction requests schedule a bounded indexer batch. A shared lease allows one worker per deployment namespace and persists progress across invocations. The production schedule in `vercel.json` calls `/api/cron/indexer` daily for limited progress during inactivity. Active traffic schedules more frequent batches. An invocation returns `complete`, `skipped` when another worker holds the lease or the job is cooling down, or `retry` when processing should resume on the next call. [Vercel Cron](https://vercel.com/docs/cron-jobs)
 
-After deploying, open the app at the configured origin. For public warmup, exercise sign-in, fresh activation and return, and direct registration with an already-active wallet. For the private demo, exercise invite redemption. Reopen a pending transaction from a new session and verify its receipt and fee attribution in the app and Atlantic Explorer.
+After deploying, open the app at the configured origin. For public warmup, exercise sign-in, fresh activation and return, and direct registration with an already-active wallet. With the playground configured, confirm that registration unlocks **Test contract**, then verify the counter and fee payer after each of three successful test calls. For the private demo, exercise invite redemption. Reopen a pending transaction from a new session and verify its receipt and fee attribution in the app and Atlantic Explorer.
 
 For the public Vercel Hobby deployment, Atlas documents `0.0.0.0/0` in the dedicated Pharos Welcome project's IP access list because Vercel uses dynamic outbound addresses. Keep the database-scoped credentials and the TLS SRV connection. A hosted request to `/api/config` must return HTTP 200 with `configured: true` before testing wallet sign-in. [Atlas Vercel access lists](https://www.mongodb.com/docs/atlas/reference/partner-integrations/vercel/#std-label-vercel-access-lists) · [Hosted configuration check](https://pharos-welcome.vercel.app/api/config)
 

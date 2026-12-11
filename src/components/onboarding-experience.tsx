@@ -14,11 +14,12 @@ const AtlanticExplore = dynamic(() => import("./atlantic-explore").then((module)
   loading: () => <p className="panel explore-loading" role="status">Loading the Atlantic passage…</p>,
 });
 
-function Demo({ check, connect, explorer, proof }: {
+function Demo({ check, connect, explorer, proof, showPlayground }: {
   check: ReturnType<typeof useOnboarding>;
   connect(): void;
   explorer: string;
   proof?: ReactNode;
+  showPlayground: boolean;
 }) {
   const [tab, setTab] = useState<"guide" | "explore">("guide");
   const stepToFocus = useRef<OnboardingStep>(undefined);
@@ -39,6 +40,10 @@ function Demo({ check, connect, explorer, proof }: {
     }
   }, []);
 
+  useEffect(() => {
+    if (showPlayground && window.location.hash === "#guide-test") focusGuideStep("test");
+  }, [showPlayground]);
+
   function handleTabKeys(event: KeyboardEvent<HTMLDivElement>) {
     if (event.key === "Home") guideTab.current?.focus();
     else if (event.key === "End") exploreTab.current?.focus();
@@ -53,7 +58,9 @@ function Demo({ check, connect, explorer, proof }: {
       <header className="demo-intro">
         <p className="network-label"><Waves size={17} aria-hidden="true" /> Atlantic Testnet</p>
         <h1>Run the live onboarding demo</h1>
-        <p>Try a sponsored action, then verify the transaction and fee payer.</p>
+        <p>{showPlayground
+          ? "Connect a test wallet, register it, then run a sponsored contract test and verify who paid."
+          : "Try a sponsored action, then verify the transaction and fee payer."}</p>
       </header>
       {proof}
       <div className="demo-tabs" role="tablist" aria-label="Demo modes" onKeyDown={handleTabKeys}>
@@ -75,9 +82,10 @@ export function OnboardingExperience({ proof }: { proof?: ReactNode }) {
   const [connectOpen, setConnectOpen] = useState(false);
   const check = useOnboarding();
   const explorer = config?.explorerUrl ?? ATLANTIC_EXPLORER;
+  const showPlayground = config?.sponsorshipMode === "faucet-warmup" && !!config.playground;
   return (
     <>
-      <Demo check={check} connect={() => setConnectOpen(true)} explorer={explorer} proof={proof} />
+      <Demo check={check} connect={() => setConnectOpen(true)} explorer={explorer} proof={proof} showPlayground={showPlayground} />
       <WalletDialog open={connectOpen} onClose={() => setConnectOpen(false)} />
     </>
   );

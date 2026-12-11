@@ -90,7 +90,8 @@ function WelcomeFooter() {
 }
 
 export function WelcomeLanding() {
-  const { wallet } = useWallet();
+  const { wallet, config } = useWallet();
+  const showPlayground = config?.sponsorshipMode === "faucet-warmup" && !!config.playground;
   const check = useOnboarding();
   const router = useRouter();
   const landing = useRef<HTMLDivElement>(null);
@@ -139,7 +140,9 @@ export function WelcomeLanding() {
             </h1>
             <div className={styles.heroCopy}>
               <p className={styles.promise}>Get started on Pharos without needing gas tokens.</p>
-              <p className={styles.heroDetails}>Connect a test wallet and check which actions the sponsor can cover.</p>
+              <p className={styles.heroDetails}>{showPlayground
+                ? "Connect a test wallet, register on Atlantic and run a sponsored contract test."
+                : "Connect a test wallet and check which actions the sponsor can cover."}</p>
               <Link href="/demo" className={styles.mobileDemo}>Demo <ArrowUpRight size={15} aria-hidden="true" /></Link>
             </div>
             <a className={styles.chainTag} href={ATLANTIC_EXPLORER} target="_blank" rel="noreferrer">
@@ -178,7 +181,7 @@ export function WelcomeLanding() {
       </div>
 
       <section ref={actions} className={styles.actions} id="onboarding" aria-labelledby="onboarding-heading">
-        <WelcomeActions />
+        <WelcomeActions showPlayground={showPlayground} />
         <div className={styles.walletStrip}>
           <WalletSummary check={check} horizontal />
           <Link className="button button-primary" href="/demo">{wallet ? "Continue onboarding" : "Open live onboarding"} <ArrowRight size={17} aria-hidden="true" /></Link>

@@ -5,18 +5,9 @@ import Link from "next/link";
 import { useEffect, useRef, useState, type PointerEvent } from "react";
 import styles from "./welcome-landing.module.css";
 
-const paths = [
-  { name: "Connect a wallet", kind: "Connect", href: "/demo#guide-connect" },
-  { name: "Prepare on Atlantic", kind: "Activate", href: "/demo#guide-prepare" },
-  { name: "Register on-chain", kind: "Register", href: "/demo#guide-register" },
-  { name: "Claim a welcome badge", kind: "Claim", href: "/demo#guide-register" },
-  { name: "Inspect the receipt", kind: "Verify", href: "/demo#finalized-registration" },
-  { name: "Sponsor console", kind: "Manage", href: "/admin" },
-] as const;
-
 type Drag = { id: number; x: number; scroll: number; moved: boolean };
 
-export function WelcomeActions() {
+export function WelcomeActions({ showPlayground }: { showPlayground: boolean }) {
   const track = useRef<HTMLUListElement>(null);
   const progress = useRef<HTMLDivElement>(null);
   const gesture = useRef<Drag>(null);
@@ -124,6 +115,17 @@ export function WelcomeActions() {
     gesture.current = null;
     delete event.currentTarget.dataset.dragging;
   }
+
+  const paths = [
+    { name: "Connect a wallet", kind: "Connect", href: "/demo#guide-connect" },
+    { name: "Prepare on Atlantic", kind: "Activate", href: "/demo#guide-prepare" },
+    { name: "Register on-chain", kind: "Register", href: "/demo#guide-register" },
+    showPlayground
+      ? { name: "Run a contract test", kind: "Test", href: "/demo#guide-test" }
+      : { name: "Claim a welcome badge", kind: "Claim", href: "/demo#guide-register" },
+    { name: "Inspect the receipt", kind: "Verify", href: showPlayground ? "/demo#guide-verify" : "/demo#finalized-registration" },
+    { name: "Sponsor console", kind: "Manage", href: "/admin" },
+  ];
 
   return (
     <>

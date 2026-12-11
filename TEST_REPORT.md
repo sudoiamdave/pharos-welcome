@@ -1,5 +1,17 @@
 # Test report
 
+## Playground checks
+
+| Check | Result |
+| --- | --- |
+| Playwright Chromium suite | 26 tests passed. The browser fixture exercises the registration gate, wrong quote target, signed test, receipt and fee display, and the successful-call counter through both success and failure. |
+| `forge test` | 18 tests passed. The playground tests verify the registration gate, the per-wallet counter and event, and the revert on a fourth call. |
+| `npm run test:coverage` | 77 tests passed, with 89.92% line and 83.62% branch coverage for the SDK and server. Integration tests cover concurrent submissions, an expired allowance at broadcast, and a matching sender event for fee attribution. |
+| `npm run build` | Compiled the Next.js production build and passed TypeScript checking. |
+| `npm audit` | The advisory endpoint did not respond. |
+
+The playground deployment attempt timed out at the public Atlantic RPC chain ID check. It did not submit a creation transaction. The new public flow still needs a finalized deployment and sponsored test receipts. [Deployment steps](DEPLOYMENT.md#deploy-the-playground-companion)
+
 ## Public activation checks
 
 | Check | Result |
@@ -26,7 +38,7 @@ The warmup fixture covers two invites that share the same unsigned transaction f
 
 ## Production browser verification
 
-Production deployment `dpl_FPSBgDZLpRyT1LrArjLGsuX5ceXz` from commit `4b25405` served public onboarding with MongoDB Atlas and the public Atlantic RPC. Chromium connected a fresh wallet at `0x604f1fa2e11478968c89Db6B2E4C152928AEACA6`. The Guide had no invite field and sent `{}` to `/api/enroll`, which returned HTTP 202. The 0.001 PHRS grant activated the wallet. The wallet signed a return of 0.000979 PHRS and held 0 PHRS before registration. [Hosted demo](https://pharos-welcome.vercel.app/demo) · [Activation grant](https://atlantic.pharosscan.xyz/tx/0xe58f82a9b870a263e60fc017936ef79da64bf7a84313cce2d37d4cd0c6fb80d2) · [Balance return](https://atlantic.pharosscan.xyz/tx/0x625d84f2263a27832e54dc09cdc36cf2ede3b38960b3f8183365cb2f76e64889)
+The earlier public registration deployment `dpl_FPSBgDZLpRyT1LrArjLGsuX5ceXz` from commit `4b25405` served public onboarding with MongoDB Atlas and the public Atlantic RPC. Chromium connected a fresh wallet at `0x604f1fa2e11478968c89Db6B2E4C152928AEACA6`. The Guide had no invite field and sent `{}` to `/api/enroll`, which returned HTTP 202. The 0.001 PHRS grant activated the wallet. The wallet signed a return of 0.000979 PHRS and held 0 PHRS before registration. [Hosted demo](https://pharos-welcome.vercel.app/demo) · [Activation grant](https://atlantic.pharosscan.xyz/tx/0xe58f82a9b870a263e60fc017936ef79da64bf7a84313cce2d37d4cd0c6fb80d2) · [Balance return](https://atlantic.pharosscan.xyz/tx/0x625d84f2263a27832e54dc09cdc36cf2ede3b38960b3f8183365cb2f76e64889)
 
 The `0x53` registration finalized in block 34,384,906. FaucetSponsor paid 0.000082473 PHRS and the wallet's balance stayed at 0 PHRS. The Guide showed **Sponsored transaction confirmed** and **0 of 1 registrations** remaining. [Registration receipt](https://atlantic.pharosscan.xyz/tx/0xaf29c6aa1879d3aefbc8ebf39dc32113b8a1d37896d837851bca701982a37ad2) · [Browser and settlement evidence](evidence/atlantic-browser-public-warmup.json) · [Reproduction command](DEPLOYMENT.md#verify-a-hosted-registration)
 
@@ -79,6 +91,7 @@ An earlier coverage run timed out in the pending-queue fixture while the build c
 | Sponsor policy, onboarding action, boundary fixture | Implemented, tested, deployed and source-verified | Finalized deployment receipts and explorer records in [DEPLOYMENT.md](DEPLOYMENT.md). |
 | Native transaction signing, voucher, sponsor quote and submission | Implemented and tested. FaucetSponsor registration verified on Atlantic. | Public wire-format fixture, local API integration tests, and a finalized public registration. [Public browser evidence](evidence/atlantic-browser-public-warmup.json) |
 | Public FaucetSponsor activation and registration | Implemented, tested, deployed and verified on Atlantic | The public Guide activated a fresh wallet and registered it with 0 PHRS. Backend fixtures cover active funded wallets and competing requests. [Production browser proof](#production-browser-verification) |
+| Sponsored playground | Local contract and browser checks passed | Atlantic deployment and native `runTest()` receipts are pending. [Playground checks](#playground-checks) |
 | Scroll story and action navigation | Implemented and tested locally | Desktop motion, fallback stills, focus, drag and keyboard navigation checked in Chromium. |
 | Guide, Explore gallery, and receipt details | Implemented and tested | Chromium coverage includes keyboard navigation, reduced motion, mobile layout, and pending and failed receipts. |
 | MongoDB persistence | Implemented and verified on Atlas | Sign-in, session durability, topology validation, and multi-client reads. |

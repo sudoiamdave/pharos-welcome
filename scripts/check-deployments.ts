@@ -30,6 +30,7 @@ await run(async () => {
     ["onboarding", "WelcomeOnboarding"],
     ["fixture", "BoundaryFixture"],
     ["sponsor", "WelcomeSponsor"],
+    ...(manifest.playground ? [["playground", "SponsoredPlayground"] as const] : []),
   ] as const;
   const contracts = await Promise.all(roles.map(async ([role, name]) => {
     const address = manifest[role];
@@ -50,7 +51,7 @@ await run(async () => {
     ]);
     requireThat(block.hash === receipt.blockHash && runtime && runtime !== "0x", `Canonical code missing for ${name}`);
     const args = role === "sponsor" ? manifest.constructorArguments.map((item, index) =>
-      [5, 6, 8].includes(index) ? BigInt(item) : item) : [];
+      [5, 6, 8].includes(index) ? BigInt(item) : item) : role === "playground" ? [manifest.onboarding] : [];
     const expected = encodeDeployData({ abi: artifact.abi, bytecode: artifact.bytecode.object, args });
     requireThat(tx.input.toLowerCase() === expected.toLowerCase(), `Creation input does not match ${name} source build`);
     const references = artifact.deployedBytecode.immutableReferences;

@@ -10,14 +10,22 @@ import { phrs, useWallet } from "./wallet-provider";
 import { WalletSummary } from "./wallet-summary";
 
 type OnboardingCheck = ReturnType<typeof useOnboarding>;
-export type OnboardingStep = "connect" | "prepare" | "register" | "verify";
 
 const steps = [
   { id: "connect", label: "Connect" },
   { id: "prepare", label: "Prepare" },
   { id: "register", label: "Register" },
+  { id: "test", label: "Test" },
   { id: "verify", label: "Verify" },
 ] as const;
+export type OnboardingStep = (typeof steps)[number]["id"];
+
+const receiptLabels: Record<TransactionRecord["action"], string> = {
+  register: "View registration receipt",
+  claimBadge: "View badge receipt",
+  runTest: "View test receipt",
+  other: "View transaction receipt",
+};
 
 const activationLabels: Record<ActivationState["phase"], string> = {
   funding: "Waiting for Atlantic to confirm your activation grant.",
@@ -69,12 +77,13 @@ function ActivationPanel({ state, explorer, disabled, onSweep }: {
   );
 }
 
-function PrepareStep({ check, explorer, canSign, prepared, warmup }: {
+function PrepareStep({ check, explorer, canSign, prepared, warmup, showPlayground }: {
   check: OnboardingCheck;
   explorer: string;
   canSign: boolean;
   prepared: boolean;
   warmup: boolean;
+  showPlayground: boolean;
 }) {
   const [invite, setInvite] = useState("");
   const { status, busy, readError } = check;
@@ -83,6 +92,7 @@ function PrepareStep({ check, explorer, canSign, prepared, warmup }: {
   const needsPublicActivation = warmup && canPrepare && status?.eligibility === "activation-required";
   const needsInvite = !warmup && canPrepare
     && (status?.eligibility === "invite-required" || status?.eligibility === "activation-required");
+  const hasRegisteredForTest = showPlayground && status?.registered;
   const unavailableReason = warmup ? status?.actions.find((action) => action.id === "register")?.reason : undefined;
 
   function submitInvite(event: FormEvent<HTMLFormElement>) {
@@ -116,17 +126,47 @@ function PrepareStep({ check, explorer, canSign, prepared, warmup }: {
       {activation && <ActivationPanel state={activation} explorer={explorer} disabled={!canSign || !!busy} onSweep={() => void check.sweep()} />}
       {prepared && !activation && <p className="step-completion"><Check size={17} aria-hidden="true" /> Wallet prepared</p>}
       {!status && canSign && !readError && <p role="status">Checking your Atlantic wallet…</p>}
-      {status?.eligibility === "exhausted" && <p className="notice">{warmup ? "This wallet is already registered." : "This wallet has used its sponsored allowance."}</p>}
-      {status?.eligibility === "unavailable" && activation?.phase !== "failed" && (
+      {!hasRegisteredForTest && status?.eligibility === "exhausted" && <p className="notice">{warmup ? "This wallet is already registered." : "This wallet has used its sponsored allowance."}</p>}
+      {!hasRegisteredForTest && status?.eligibility === "unavailable" && activation?.phase !== "failed" && (
         <p className="notice">{unavailableReason ?? "Sponsorship is unavailable for this wallet. Refresh its status before trying again."}</p>
       )}
     </>
   );
 }
 
+function TestContract({ check, canUseActions }: { check: OnboardingCheck; canUseActions: boolean }) {
+  const { status, readError } = check;
+  const playground = readError ? undefined : status?.playground;
+  const action = status?.actions.find((entry) => entry.id === "runTest");
+  const canRun = canUseActions && status?.registered && !!playground?.remaining && action?.eligible;
+  const allowanceFeedback = playground?.remaining === 0 ? "This wallet has used all its sponsored test runs." : undefined;
+  const feedback = status?.registered
+    ? action?.reason ?? allowanceFeedback
+    : "Register your wallet to unlock this test.";
+
+  return (
+    <>
+      <p>FaucetSponsor covers eligible runs. Each successful run updates this wallet’s on-chain counter.</p>
+      {playground && <p role="status"><strong>{playground.used} of {playground.limit} successful tests</strong> · {playground.remaining} remaining</p>}
+      {feedback && <p className="inline-feedback">{feedback}</p>}
+      {canRun && status.balanceWei && status.balanceWei !== "0" && (
+        <p>If Atlantic includes a transaction after sponsorship is declined, your wallet may pay the fee.</p>
+      )}
+      <button type="button" className="button button-primary" disabled={!canRun} onClick={() => void check.sponsor("runTest")}>
+        Sign and run test <ArrowRight size={16} aria-hidden="true" />
+      </button>
+    </>
+  );
+}
+
 function paidBySponsor(record: TransactionRecord | undefined, status: WalletStatus | undefined) {
-  return record?.status === "confirmed" && record.payer === "sponsor" && record.blockNumber !== null && record.feeWei !== null
-    && (record.action === "register" ? !!status?.registered : record.action === "claimBadge" && !!status?.hasBadge);
+  if (record?.status !== "confirmed" || record.payer !== "sponsor" || record.blockNumber === null || record.feeWei === null) return false;
+  switch (record.action) {
+    case "register": return !!status?.registered;
+    case "claimBadge": return !!status?.hasBadge;
+    case "runTest": return !!status?.registered && !!status.playground?.used;
+    case "other": return false;
+  }
 }
 
 export function focusGuideStep(step: OnboardingStep) {
@@ -143,6 +183,7 @@ export function OnboardingGuide({ check, connect, explorer }: {
   const { wallet, config, configError } = useWallet();
   const { status, history, wrongNetwork, busy, error, readError, inFlight, submitted } = check;
   const warmup = config?.sponsorshipMode === "faucet-warmup";
+  const showPlayground = warmup && !!config.playground;
   const [receiptSelection, setReceiptSelection] = useState<{ hash: TransactionRecord["hash"]; wallet: typeof wallet }>();
   const connected = wallet?.kind === "local";
   const canSign = connected && !!config?.configured && !readError;
@@ -152,16 +193,20 @@ export function OnboardingGuide({ check, connect, explorer }: {
   const claimAction = status?.actions.find((entry) => entry.id === "claimBadge");
   const registration = history.find((record) => record.action === "register");
   const badge = history.find((record) => record.action === "claimBadge");
+  const testRun = history.find((record) => record.action === "runTest");
+  const followUpReceipt = showPlayground ? testRun : badge;
   const activeReceipt = submitted ?? history.find((record) => record.status === "pending" && record.action !== "other")
-    ?? (status?.registered ? badge ?? registration : registration);
+    ?? (status?.registered ? followUpReceipt ?? registration : registration);
   const verified = paidBySponsor(activeReceipt, status);
   const registrationPending = activeReceipt?.action === "register" && activeReceipt.status === "pending";
+  const testNext = showPlayground && status?.registered && !!status.playground?.remaining && !inFlight && testRun?.status !== "confirmed";
   const current: OnboardingStep = !connected ? "connect" : !prepared ? "prepare"
-    : status.registered || registrationPending ? "verify" : "register";
+    : testNext ? "test" : status.registered || registrationPending ? "verify" : "register";
   const completed: Record<OnboardingStep, boolean> = {
     connect: connected,
     prepare: prepared,
     register: !!status?.registered,
+    test: !!status?.playground?.used,
     verify: verified,
   };
   const receipt = receiptSelection?.wallet === wallet
@@ -175,8 +220,8 @@ export function OnboardingGuide({ check, connect, explorer }: {
   return (
     <>
       <nav className="step-nav" aria-label="Onboarding steps">
-        <ol>
-          {steps.map(({ id, label }, index) => (
+        <ol style={showPlayground ? { gridTemplateColumns: "repeat(auto-fit, minmax(5rem, 1fr))" } : undefined}>
+          {steps.filter(({ id }) => id !== "test" || showPlayground).map(({ id, label }, index) => (
             <li key={id}>
               <button type="button" aria-current={id === current ? "step" : undefined} data-complete={completed[id]} onClick={() => focusGuideStep(id)}>
                 <span className="step-marker" aria-hidden="true">{completed[id] ? <Check size={15} /> : index + 1}</span>
@@ -190,7 +235,8 @@ export function OnboardingGuide({ check, connect, explorer }: {
       {(configError || (config && !config.configured)) && (
         <p className="notice guide-notice" role="status"><CircleAlert size={17} aria-hidden="true" /> {configError ?? "Sponsor setup is incomplete. A funded Atlantic deployment is required to submit actions."}</p>
       )}
-      {warmup && <p className="notice guide-notice"><strong>Campaign warmup</strong> FaucetSponsor covers one registration per eligible wallet.</p>}
+      {warmup && <p className="notice guide-notice"><strong>Campaign warmup</strong> {showPlayground
+        ? "FaucetSponsor covers registration and eligible test runs." : "FaucetSponsor covers one registration per eligible wallet."}</p>}
       {busy && <p className="notice guide-notice" role="status"><RefreshCw className="spinner" size={17} aria-hidden="true" /> {busy}</p>}
       {error && <p className="notice notice-error guide-notice" role="alert"><CircleAlert size={17} aria-hidden="true" /> {error}</p>}
       <div className="guide-layout">
@@ -208,7 +254,7 @@ export function OnboardingGuide({ check, connect, explorer }: {
             )}
           </GuideStep>
           <GuideStep id="prepare" title="Prepare" current={current === "prepare"}>
-            <PrepareStep key={wallet?.address} check={check} explorer={explorer} canSign={canSign} prepared={prepared} warmup={warmup} />
+            <PrepareStep key={wallet?.address} check={check} explorer={explorer} canSign={canSign} prepared={prepared} warmup={warmup} showPlayground={showPlayground} />
           </GuideStep>
           <GuideStep id="register" title="Register" current={current === "register"}>
             <p>Sign a transaction to register your wallet on Atlantic. The sponsor pays the fee for eligible actions.</p>
@@ -225,13 +271,16 @@ export function OnboardingGuide({ check, connect, explorer }: {
             {status?.eligibility === "eligible" && !status.registered && registerAction?.reason && (
               <p className="inline-feedback">{registerAction.reason}</p>
             )}
-            {status?.registered && (
+            {status?.registered && !showPlayground && (
               <div className="badge-action">
                 <div><h3>Claim welcome badge</h3><p>{status.hasBadge ? "Welcome badge claimed." : warmup ? "Badge claims require WelcomeSponsor." : "Add the welcome badge to this test wallet."}</p></div>
                 {!status.hasBadge && <button type="button" className="button button-secondary" disabled={!canUseActions || !claimAction?.eligible} onClick={() => void check.sponsor("claimBadge")}>Sign and claim badge</button>}
               </div>
             )}
           </GuideStep>
+          {showPlayground && <GuideStep id="test" title="Test contract" current={current === "test"}>
+            <TestContract check={check} canUseActions={canUseActions} />
+          </GuideStep>}
           <GuideStep id="verify" title="Verify" current={current === "verify"}>
             <p>Open the receipt to check the result and who paid the fee.</p>
             {activeReceipt ? (
@@ -247,7 +296,7 @@ export function OnboardingGuide({ check, connect, explorer }: {
               <p className="inline-feedback">{status?.registered ? "No indexed onboarding receipt for this wallet." : "A receipt will appear after you submit a transaction."}</p>
             )}
             {activeReceipt && <button type="button" className="button button-secondary" onClick={() => inspect(activeReceipt.hash)}>
-              {activeReceipt.action === "register" ? "View registration receipt" : "View badge receipt"}
+              {receiptLabels[activeReceipt.action]}
             </button>}
           </GuideStep>
         </div>

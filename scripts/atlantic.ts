@@ -56,6 +56,7 @@ export type Deployment = {
   sponsor?: Address;
   onboarding?: Address;
   fixture?: Address;
+  playground?: Address;
   deployedAt?: string;
   constructorArguments: [Address, Address, Address, Address, Address, string, string, number, string];
   transactions: Record<string, Hash>;
@@ -91,7 +92,7 @@ export function loadDeployment(): Deployment | undefined {
     && src.constructorArguments?.length === 9 && src.transactions && !Array.isArray(src.transactions)
     && Object.values(src.transactions).every((item) => typeof item === "string" && isHash(item)),
     "Invalid Atlantic deployment manifest");
-  for (const address of [src.sponsor, src.onboarding, src.fixture]) {
+  for (const address of [src.sponsor, src.onboarding, src.fixture, src.playground]) {
     requireThat(address == null || isAddress(address), "Invalid deployed address in Atlantic manifest");
   }
   return src as Deployment;

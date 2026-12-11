@@ -197,6 +197,125 @@ test("campaign warmup signs for FaucetSponsor and shows the verified payer and u
   await expect(page.getByRole("dialog").getByText("FaucetSponsor", { exact: true })).toBeVisible();
 });
 
+test("confirmed registration unlocks a separate FaucetSponsor-paid contract test", async ({ page }) => {
+  const fixture = makeFixture();
+  const playground = privateKeyToAccount(generatePrivateKey()).address;
+  const config = { ...fixture.config, playground, sponsorshipMode: "faucet-warmup", sponsorshipPayer: FAUCET_SPONSOR };
+  const registrationData = encodeFunctionData({ abi: onboardingAbi, functionName: "register" });
+  const testData = "0x82fe1c9b";
+  let history: TransactionRecord[] = [];
+  let registered = false;
+  let testCount = 0;
+  let wrongTarget = false;
+
+  function settle(status: "confirmed" | "failed") {
+    history = history.map((entry, index) => index !== 0 ? entry : {
+      ...entry, status, payer: "sponsor", sponsorshipPayer: FAUCET_SPONSOR, feeWei: "82473000000000", blockNumber: String(history.length),
+    });
+  }
+
+  await page.route("**/api/config", (route) => route.fulfill({ json: config }));
+  await page.route("**/api/wallet?**", (route) => route.fulfill({ json: {
+    ...fixture.status, sponsorshipMode: "faucet-warmup", limit: 1, remaining: registered ? 0 : 1, used: registered ? 1 : 0,
+    registered, eligibility: testCount === 3 ? "exhausted" : "eligible",
+    playground: registered ? { used: testCount, limit: 3, remaining: 3 - testCount } : undefined,
+    actions: [
+      { id: "register", eligible: !registered },
+      { id: "runTest", eligible: registered && testCount < 3 },
+      { id: "claimBadge", eligible: false, reason: "Badge claims require WelcomeSponsor." },
+    ],
+    history,
+  } }));
+  await mockAuth(page, fixture.address);
+  await page.route("**/api/sponsor/prepare", async (route) => {
+    expect(route.request().postDataJSON().action).toBe(registered ? "runTest" : "register");
+    await route.fulfill({ json: {
+      transaction: {
+        chainId, nonce: String(history.length), maxPriorityFeePerGas: "0", maxFeePerGas: "1000000000", gasLimit: "100000",
+        to: registered && !wrongTarget ? playground : config.onboarding,
+        value: "0", data: registered ? testData : registrationData, payer: FAUCET_SPONSOR, payerData: "0x",
+      },
+      expiresAt: Math.floor(Date.now() / 1000) + 60,
+    } });
+  });
+  await page.route("**/api/sponsor/broadcast", async (route) => {
+    const { fields, sender, hash } = await decodeSignedSponsoredTransaction(route.request().postDataJSON().raw as Hex);
+    expect(sender).toBe(fixture.address);
+    expect(fields).toMatchObject({
+      chainId, to: (registered ? playground : config.onboarding!).toLowerCase(),
+      data: registered ? testData : registrationData, value: 0n, payer: FAUCET_SPONSOR, payerData: "0x",
+    });
+    history = [{
+      hash, wallet: sender, action: registered ? "runTest" : "register", status: "pending", payer: "unresolved",
+      feeWei: null, blockNumber: null, timestamp: null,
+    }, ...history];
+    await route.fulfill({ json: { hash } });
+  });
+
+  await page.setViewportSize({ width: 320, height: 780 });
+  await connectKeyfile(page, fixture);
+  const testStep = page.getByRole("region", { name: "Test contract" });
+  const runTest = testStep.getByRole("button", { name: "Sign and run test" });
+  const refresh = page.getByRole("button", { name: "Refresh transactions" });
+  await expect(runTest).toBeDisabled({ timeout: 8_000 });
+  expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(320);
+  await page.getByRole("button", { name: "Sign and register" }).click();
+  await expect(page.getByRole("cell", { name: "Pending" })).toBeVisible();
+  await expect(runTest).toBeDisabled();
+
+  registered = true;
+  settle("confirmed");
+  await refresh.click();
+  await expect(runTest).toBeEnabled();
+  await expect(testStep.getByText("0 of 3 successful tests")).toBeVisible();
+  wrongTarget = true;
+  await runTest.click();
+  await expect(page.getByRole("tabpanel", { name: "Guide" }).getByRole("alert")).toBeVisible();
+  expect(history).toHaveLength(1);
+  wrongTarget = false;
+
+  await runTest.click();
+  await expect(page.getByRole("cell", { name: "Pending" })).toBeVisible();
+  await expect(runTest).toBeDisabled();
+  await expect(testStep.getByText("0 of 3 successful tests")).toBeVisible();
+  await expect(page.getByText("Sponsored transaction confirmed", { exact: true })).toBeHidden();
+  testCount = 1;
+  settle("confirmed");
+  await refresh.click();
+  await expect(testStep.getByText("1 of 3 successful tests")).toBeVisible();
+  await expect(page.getByText("Sponsored transaction confirmed", { exact: true })).toBeVisible();
+  const receiptButton = page.getByRole("button", { name: "View test receipt" });
+  await receiptButton.click();
+  const receipt = page.getByRole("dialog", { name: "Transaction receipt" });
+  await expect(receipt.getByText("Run contract test", { exact: true })).toBeVisible();
+  await expect(receipt.getByText("FaucetSponsor", { exact: true })).toBeVisible();
+  await expect(receipt.getByRole("link", { name: /Open in Atlantic Explorer/i })).toHaveAttribute("href", `${ATLANTIC_EXPLORER}/tx/${history[0].hash}`);
+  await page.keyboard.press("Escape");
+
+  await runTest.click();
+  await expect(page.getByRole("cell", { name: "Pending" })).toBeVisible();
+  settle("failed");
+  await refresh.click();
+  await expect(page.getByRole("cell", { name: "Failed" })).toBeVisible();
+  await expect(page.getByText("Sponsored transaction confirmed", { exact: true })).toBeHidden();
+  await expect(testStep.getByText("1 of 3 successful tests")).toBeVisible();
+  await expect(runTest).toBeEnabled();
+  await receiptButton.click();
+  await expect(receipt.getByText("Failed", { exact: true })).toBeVisible();
+  await expect(receipt.getByText("FaucetSponsor", { exact: true })).toBeVisible();
+  await page.keyboard.press("Escape");
+
+  testCount = 3;
+  await refresh.click();
+  await expect(testStep.getByText("3 of 3 successful tests")).toBeVisible();
+  await expect(runTest).toBeDisabled();
+
+  await page.goto("/#onboarding", { waitUntil: "domcontentloaded" });
+  await page.getByRole("link", { name: "Run a contract test" }).click();
+  await expect(page).toHaveURL(/\/demo#guide-test$/);
+  await expect(testStep.getByRole("heading")).toBeFocused();
+});
+
 for (const { name, warmup, invite } of [
   { name: "public activation returns the grant without an invite", warmup: true, invite: undefined },
   { name: "custom activation returns the grant after an invite", warmup: false, invite: "testnet-invite" },

@@ -1,6 +1,6 @@
 import { randomUUID } from "node:crypto";
 import { concatHex, encodeFunctionData, isAddressEqual, keccak256, type Address, type Hex } from "viem";
-import { actionFunctions, onboardingAbi, sponsorAbi } from "../lib/contracts";
+import { actionFunctions, onboardingAbi, playgroundAbi, playgroundCall, sponsorAbi } from "../lib/contracts";
 import type { ActionId, SponsorQuote, TransactionRecord, WalletStatus } from "../lib/model";
 import { decodeSignedSponsoredTransaction, nativeSigningHash, serializeNativeFields, type NativeFields } from "../lib/native";
 import { ATLANTIC_CHAIN_ID, FAUCET_SPONSOR } from "../lib/network";
@@ -8,7 +8,7 @@ import { issueVoucher, paymentContext } from "../lib/voucher";
 import { checkChain, exists, finalizedBlock, quota, rawReceipt, rawTransaction, submission, tag, type Runtime } from "./chain";
 import { isDuplicateKey, type Database } from "./db";
 import { activationStatus, warmupActivationIssue } from "./enrollment";
-import { faucetAvailable, faucetRegistrationGas } from "./faucet-sponsor";
+import { faucetAvailable, faucetActionGas } from "./faucet-sponsor";
 import { ApiError } from "./http";
 import { history } from "./indexer";
 import { sponsorAvailable } from "./sponsor-pool";
@@ -31,7 +31,7 @@ type Operation = {
 type SignedTransaction = Awaited<ReturnType<typeof decodeSignedSponsoredTransaction>>;
 
 export function actionInput(value: unknown): ActionId {
-  if (value === "register" || value === "claimBadge") return value;
+  if (value === "register" || value === "claimBadge" || value === "runTest") return value;
   throw new ApiError(400, "invalid_action", "Select a supported onboarding action.");
 }
 
@@ -51,11 +51,20 @@ function onboardingState(chain: Runtime, address: Address, blockNumber?: bigint)
   return Promise.all([read("registered"), read("hasBadge")]);
 }
 
-function ruleFor(chain: Runtime, action: ActionId, blockNumber: bigint) {
+function ruleFor(chain: Runtime, action: keyof typeof actionFunctions, blockNumber: bigint) {
   return chain.client.readContract({
     address: chain.config.sponsor, abi: sponsorAbi, functionName: "rules",
     args: [chain.config.onboarding, actionFunctions[action].selector], blockNumber,
   });
+}
+
+async function playgroundAllowance(chain: Runtime, target: Address, wallet: Address, blockNumber: bigint) {
+  const contract = { address: target, abi: playgroundAbi, blockNumber } as const;
+  const [limit, used] = await Promise.all([
+    chain.client.readContract({ ...contract, functionName: "MAX_CALLS_PER_WALLET" }),
+    chain.client.readContract({ ...contract, functionName: "actionsUsed", args: [wallet] }),
+  ]);
+  return { limit, used, remaining: Math.max(0, limit - used) };
 }
 
 async function warmupStatus(db: Database, chain: Runtime, address: Address, head: Awaited<ReturnType<typeof finalizedBlock>>): Promise<WalletStatus> {
@@ -67,13 +76,21 @@ async function warmupStatus(db: Database, chain: Runtime, address: Address, head
   ]);
   const activation = active && attempt?.phase === "failed" && !attempt.fundingHash ? undefined : attempt;
   const awaitingActivation = activation && activation.phase !== "complete";
+  const playgroundTarget = chain.config.playground;
+  const playground = registered && playgroundTarget ? await playgroundAllowance(chain, playgroundTarget, address, at).catch(() => {
+    console.warn("Could not read the Atlantic test contract allowance.");
+    return undefined;
+  }) : undefined;
   const limit = Number(registered || (active && !awaitingActivation));
   const used = Number(registered);
   let eligibility: WalletStatus["eligibility"] = "eligible";
   let reason: string | undefined;
-  if (registered) {
+  if (registered && (!playgroundTarget || playground?.remaining === 0)) {
     eligibility = "exhausted";
-    reason = "This wallet has already registered.";
+    reason = playground ? "This wallet has used its test calls." : "This wallet has already registered.";
+  } else if (registered && !playground) {
+    eligibility = "unavailable";
+    reason = "The test contract is temporarily unavailable.";
   } else if (awaitingActivation) {
     eligibility = activation.phase === "failed" ? "unavailable" : "activation-required";
     reason = "Finish activating this wallet before registering.";
@@ -88,13 +105,16 @@ async function warmupStatus(db: Database, chain: Runtime, address: Address, head
     eligibility = issue ? "unavailable" : "activation-required";
     reason = issue ?? "Activate this wallet once to register.";
   }
-  const available = eligibility === "eligible";
+  const registrationReason = registered ? "This wallet has already registered." : reason;
+  const playgroundReason = registered ? reason : "Register this wallet before running the test.";
   return {
     configured: true, chainId: ATLANTIC_CHAIN_ID, address, balanceWei: String(balance), active, registered, hasBadge,
-    remaining: limit - used, limit, used, eligibility, activation, history: records, sponsorshipMode: "faucet-warmup",
+    remaining: limit - used, limit, used, eligibility, activation, playground, history: records, sponsorshipMode: "faucet-warmup",
     actions: [
-      { id: "register", eligible: available, ...(reason ? { reason } : {}) },
-      { id: "claimBadge", eligible: false, reason: "The FaucetSponsor warmup covers registration only." },
+      { id: "register", eligible: !registrationReason, ...(registrationReason ? { reason: registrationReason } : {}) },
+      { id: "claimBadge", eligible: false, reason: "Badge claims require WelcomeSponsor." },
+      ...(playgroundTarget ? [{ id: "runTest" as const, eligible: !playgroundReason,
+        ...(playgroundReason ? { reason: playgroundReason } : {}) }] : []),
     ],
   };
 }
@@ -137,9 +157,9 @@ export async function walletStatus(db: Database, chain: Runtime, address: Addres
   };
 }
 
-async function simulateAction(chain: Runtime, wallet: Address, data: Hex, gas: bigint) {
+async function simulateAction(chain: Runtime, wallet: Address, to: Address, data: Hex, gas: bigint) {
   try {
-    await chain.client.call({ account: wallet, to: chain.config.onboarding, data, gas });
+    await chain.client.call({ account: wallet, to, data, gas });
   } catch {
     throw new ApiError(409, "preflight_failed", "Atlantic could not simulate this action. Refresh the wallet and try again.");
   }
@@ -163,7 +183,9 @@ async function storeQuote(db: Database, chain: Runtime, wallet: Address, action:
   return { transaction: { ...serializeNativeFields(fields), to: fields.to }, expiresAt: expiry };
 }
 
-async function prepareWarmup(db: Database, chain: Runtime, wallet: Address): Promise<SponsorQuote> {
+async function prepareWarmup(db: Database, chain: Runtime, wallet: Address, action: "register" | "runTest"): Promise<SponsorQuote> {
+  const to = action === "runTest" ? chain.config.playground : chain.config.onboarding;
+  if (!to) throw new ApiError(409, "action_unavailable", "The test contract is not configured.");
   const latest = await chain.client.getBlock({ blockTag: "latest" });
   const maxFeePerGas = latest.baseFeePerGas ?? 0n;
   const [nonce, ready, active, code] = await Promise.all([
@@ -172,27 +194,31 @@ async function prepareWarmup(db: Database, chain: Runtime, wallet: Address): Pro
     chain.client.getCode({ address: wallet, blockNumber: latest.number }),
   ]);
   if (!ready || !active || (code && code !== "0x")) {
-    throw new ApiError(409, "sponsor_unavailable", "FaucetSponsor cannot cover this wallet's registration right now.");
+    throw new ApiError(409, "sponsor_unavailable", "FaucetSponsor cannot cover this transaction right now.");
   }
-  const data = actionFunctions.register.selector;
-  await simulateAction(chain, wallet, data, faucetRegistrationGas);
+  const data = action === "runTest" ? playgroundCall.selector : actionFunctions.register.selector;
+  await simulateAction(chain, wallet, to, data, faucetActionGas);
   const fields: NativeFields = {
-    chainId: ATLANTIC_CHAIN_ID, nonce: BigInt(nonce), maxPriorityFeePerGas: 0n, maxFeePerGas, gasLimit: faucetRegistrationGas,
-    to: chain.config.onboarding, value: 0n, data, payer: FAUCET_SPONSOR, payerData: "0x",
+    chainId: ATLANTIC_CHAIN_ID, nonce: BigInt(nonce), maxPriorityFeePerGas: 0n, maxFeePerGas, gasLimit: faucetActionGas,
+    to, value: 0n, data, payer: FAUCET_SPONSOR, payerData: "0x",
   };
   const policy = await chain.client.simulateContract({
     address: FAUCET_SPONSOR, abi: sponsorAbi, functionName: "willPay", account: wallet,
     args: [paymentContext(fields, wallet)],
   }).catch(() => null);
-  if (!policy?.result) throw new ApiError(409, "policy_rejected", "The campaign FaucetSponsor declined this registration.");
-  return storeQuote(db, chain, wallet, "register", fields, Math.floor(Date.now() / 1000) + 90);
+  if (!policy?.result) throw new ApiError(409, "policy_rejected", "FaucetSponsor declined this transaction.");
+  return storeQuote(db, chain, wallet, action, fields, Math.floor(Date.now() / 1000) + 90);
 }
 
 export async function prepare(db: Database, chain: Runtime, wallet: Address, action: ActionId): Promise<SponsorQuote> {
   const state = await walletStatus(db, chain, wallet);
   const available = state.actions.find(({ id }) => id === action);
   if (!available?.eligible) throw new ApiError(409, "action_unavailable", available?.reason ?? "This action is unavailable.");
-  if (chain.config.faucetWarmup) return prepareWarmup(db, chain, wallet);
+  if (action === "runTest" || (action === "register" && chain.config.faucetWarmup)) {
+    const pending = await db.collection<Operation>("operations").findOne({ network: chain.config.network, wallet, status: "pending" });
+    if (pending) throw new ApiError(409, "transaction_in_progress", "Wait for the wallet's current transaction.");
+    return prepareWarmup(db, chain, wallet, action);
+  }
   const issuer = chain.config.issuer;
   if (!issuer) throw new ApiError(503, "issuer_unavailable", "The voucher signer has not been configured.");
   const latest = await chain.client.getBlock({ blockTag: "latest" });
@@ -205,7 +231,7 @@ export async function prepare(db: Database, chain: Runtime, wallet: Address, act
     throw new ApiError(409, "sponsor_unavailable", "The current Atlantic fee is outside the sponsor policy.");
   }
   const data = encodeFunctionData({ abi: onboardingAbi, functionName: actionFunctions[action].name });
-  await simulateAction(chain, wallet, data, gasLimit);
+  await simulateAction(chain, wallet, chain.config.onboarding, data, gasLimit);
   const context = {
     chainId: ATLANTIC_CHAIN_ID, nonce: BigInt(walletNonce), maxPriorityFeePerGas: 0n, maxFeePerGas, gasLimit,
     to: chain.config.onboarding, value: 0n, data, payer: chain.config.sponsor,
@@ -229,8 +255,10 @@ function checkPreviousSubmission(existing: Operation | null, warmup: boolean) {
 }
 
 async function recordSubmission(
-  db: Database, network: string, wallet: Address, raw: Hex, { fields, hash }: SignedTransaction, warmup: boolean,
+  db: Database, chain: Runtime, wallet: Address, raw: Hex, { fields, hash }: SignedTransaction,
 ) {
+  const { network, playground } = chain.config;
+  const warmup = chain.config.faucetWarmup === true;
   const operations = db.collection<Operation>("operations");
   const lookup = { network, hash, wallet };
   const existing = checkPreviousSubmission(await operations.findOne(lookup), warmup);
@@ -241,24 +269,24 @@ async function recordSubmission(
     return await db.transaction(warmup ? `warmup-registration:${network}:${wallet}` : null, async (session) => {
       const previous = existing || warmup ? checkPreviousSubmission(await operations.findOne(lookup, { session }), warmup) : null;
       if (previous && previous.status !== "rejected") return null;
-      if (warmup) {
-        const registration = await operations.findOne({
-          network, wallet, action: "register", status: { $in: ["pending", "confirmed"] },
-        }, { session, projection: { status: 1 } });
-        if (registration?.status === "pending") {
-          throw new ApiError(409, "transaction_in_progress", "Wait for the wallet's current transaction.");
-        }
-        if (registration?.status === "confirmed") {
-          throw new ApiError(409, "action_unavailable", "This wallet has already registered.");
-        }
-      }
       const now = Date.now();
       const quote = await db.collection<Quote>("quotes").findOne({
         network, digest, wallet, expiry: { $gt: Math.floor(now / 1000) },
       }, { session, projection: { action: 1, expiry: 1, quoteId: 1 } });
       if (!quote) throw new ApiError(409, "quote_expired", "Prepare a fresh sponsorship quote and sign it again.");
+      if (warmup) {
+        const pending = await operations.findOne({ network, wallet, status: "pending" }, { session, projection: { _id: 1 } });
+        if (pending) throw new ApiError(409, "transaction_in_progress", "Wait for the wallet's current transaction.");
+        if (quote.action === "register" && await operations.findOne({ network, wallet, action: "register", status: "confirmed" }, { session })) {
+          throw new ApiError(409, "action_unavailable", "This wallet has already registered.");
+        }
+      }
       if (previous && (!quote.quoteId || quote.quoteId === previous.quoteId)) {
         throw new ApiError(422, "rpc_rejected", "Atlantic rejected this request. Prepare a fresh sponsorship quote to retry.");
+      }
+      if (quote.action === "runTest" && playground) {
+        // The allowance may have changed since signing. Recheck while this wallet's submissions are serialized.
+        await simulateAction(chain, wallet, playground, fields.data, fields.gasLimit);
       }
       const record: TransactionRecord = {
         hash, wallet, action: actionInput(quote.action), status: "pending", payer: "unresolved",
@@ -291,14 +319,15 @@ export async function broadcast(db: Database, chain: Runtime, wallet: Address, r
     throw new ApiError(400, "invalid_transaction", "Sign a valid native Pharos transaction.");
   }
   const { fields, sender, hash } = decoded;
-  const { network, sponsor, onboarding } = chain.config;
+  const { network, sponsor, onboarding, playground } = chain.config;
   const warmup = chain.config.faucetWarmup === true;
   const payer = warmup ? FAUCET_SPONSOR : sponsor;
-  if (!fields.to || fields.chainId !== ATLANTIC_CHAIN_ID || !isAddressEqual(fields.to, onboarding) ||
+  const testCall = warmup && playground && fields.to && isAddressEqual(fields.to, playground) && fields.data === playgroundCall.selector;
+  if (!fields.to || fields.chainId !== ATLANTIC_CHAIN_ID || (!isAddressEqual(fields.to, onboarding) && !testCall) ||
       !isAddressEqual(fields.payer, payer) || !isAddressEqual(sender, wallet)) {
     throw new ApiError(403, "transaction_mismatch", "The signed transaction does not match this wallet and deployment.");
   }
-  const pending = await recordSubmission(db, network, wallet, raw, decoded, warmup);
+  const pending = await recordSubmission(db, chain, wallet, raw, decoded);
   if (!pending || (pending.retried && (await rawTransaction(chain, hash) || await rawReceipt(chain, hash)))) return { hash };
 
   const sent = await submission(chain, raw, hash);

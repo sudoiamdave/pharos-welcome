@@ -1,14 +1,14 @@
-import { closeSync, mkdirSync, openSync, readFileSync, unlinkSync } from "node:fs";
+import { closeSync, existsSync, mkdirSync, openSync, readFileSync, unlinkSync, writeFileSync } from "node:fs";
 import { dirname } from "node:path";
 import {
-  encodeDeployData, encodeFunctionData, formatEther, isAddress, isHex, parseEther, toFunctionSelector, zeroAddress,
+  encodeDeployData, encodeFunctionData, formatEther, isAddress, isHex, keccak256, parseEther, toFunctionSelector, zeroAddress,
   type Abi, type Address, type Hash, type Hex,
 } from "viem";
-import { actionFunctions, registryAbi, sponsorAbi } from "../src/lib/contracts";
+import { actionFunctions, playgroundAbi, registryAbi, sponsorAbi } from "../src/lib/contracts";
 import { ATLANTIC_CHAIN_ID, SPONSOR_REGISTRY } from "../src/lib/network";
 import {
   connectAtlantic, deploymentPath, loadDeployment, receiptFor, requireThat, required, run,
-  sameAddress, signer, writeJson, type Deployment,
+  sameAddress, signer, submitRaw, writeJson, type Deployment,
 } from "./atlantic";
 
 const rulesGas = 220_000n;
@@ -26,10 +26,60 @@ function foundryArtifact(name: string) {
   return { abi: value.abi, bytecode: value.bytecode.object };
 }
 
+async function deployPlayground() {
+  const manifest = loadDeployment();
+  requireThat(manifest?.onboarding, "Deploy WelcomeOnboarding first");
+  const { onboarding } = manifest;
+  const owner = signer("ATLANTIC_OPERATOR_KEY");
+  requireThat(sameAddress(owner.address, manifest.owner), "Use the existing Atlantic deployment owner");
+  const { publicClient: client } = await connectAtlantic({ batch: true, timeout: 35_000 });
+  const path = deploymentPath();
+  const pendingPath = `${path}.playground-tx.lock`;
+  const deployed = manifest.transactions.playgroundDeploy;
+  if (deployed) {
+    const receipt = await receiptFor(client, deployed);
+    requireThat(receipt.status === "0x1" && sameAddress(receipt.contractAddress, manifest.playground), "Saved playground deployment does not match its receipt");
+    console.log(`SponsoredPlayground ${manifest.playground}\nDeployment ${deployed}`);
+    return;
+  }
+
+  const raw = existsSync(pendingPath) ? readFileSync(pendingPath, "utf8").trim() : await signPlaygroundDeployment(client, owner, onboarding);
+  requireThat(isHex(raw, { strict: true }), "Invalid saved playground deployment transaction");
+  if (!existsSync(pendingPath)) writeFileSync(pendingPath, raw, { flag: "wx", mode: 0o600 });
+  const hash = keccak256(raw);
+  console.log(`Playground deployment hash ${hash}`);
+  if (!await client.request({ method: "eth_getTransactionByHash", params: [hash] })) await submitRaw(client, raw);
+  const receipt = await receiptFor(client, hash);
+  const playground = receipt.contractAddress;
+  requireThat(receipt.status === "0x1" && playground && sameAddress(receipt.from, owner.address), "Playground creation did not succeed");
+  const bound = await client.readContract({ address: playground, abi: playgroundAbi, functionName: "onboarding" });
+  requireThat(sameAddress(bound, onboarding), "Playground is linked to a different registration contract");
+  writeJson(path, { ...manifest, playground, transactions: { ...manifest.transactions, playgroundDeploy: hash } });
+  unlinkSync(pendingPath);
+  console.log(`SponsoredPlayground ${playground}\nManifest ${path}`);
+}
+
+async function signPlaygroundDeployment(
+  client: Awaited<ReturnType<typeof connectAtlantic>>["publicClient"], owner: ReturnType<typeof signer>, onboarding: Address,
+) {
+  const [head, balance, nonce] = await Promise.all([
+    client.getBlock({ blockTag: "latest" }), client.getBalance({ address: owner.address }),
+    client.getTransactionCount({ address: owner.address, blockTag: "pending" }),
+  ]);
+  requireThat(head.baseFeePerGas && head.baseFeePerGas > 0n, "Atlantic did not report a base fee");
+  const maxFeePerGas = head.baseFeePerGas * 2n;
+  const data = encodeDeployData({ ...foundryArtifact("SponsoredPlayground"), args: [onboarding] });
+  const estimate = await client.estimateGas({ account: owner.address, data, maxFeePerGas, maxPriorityFeePerGas: 0n });
+  const gas = estimate + estimate / 5n;
+  requireThat(balance >= gas * maxFeePerGas, "The owner needs PHRS to cover the deployment gas cap");
+  return owner.signTransaction({ type: "eip1559", chainId: ATLANTIC_CHAIN_ID, data, gas, nonce, maxFeePerGas, maxPriorityFeePerGas: 0n });
+}
+
 async function deploy() {
   const [mode, ...extra] = process.argv.slice(2);
-  requireThat(!extra.length && (mode === undefined || mode === "--contracts-only" || mode === "--configure-only"),
-    "Use deploy:atlantic with no arguments, --contracts-only or --configure-only");
+  requireThat(!extra.length && (mode === undefined || mode === "--contracts-only" || mode === "--configure-only" || mode === "--playground"),
+    "Use deploy:atlantic with no arguments, --contracts-only, --configure-only or --playground");
+  if (mode === "--playground") return deployPlayground();
   const contractsOnly = mode === "--contracts-only";
   const configureOnly = mode === "--configure-only";
   const fundVault = mode === undefined;

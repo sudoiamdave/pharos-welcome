@@ -1,5 +1,6 @@
 import { getAddress, isAddress, isHex, parseEther, type Address, type Hex } from "viem";
 import { privateKeyToAccount } from "viem/accounts";
+import manifest from "../../deployments/atlantic.json";
 import type { AppConfig } from "../lib/model";
 import { ATLANTIC_CHAIN_ID, ATLANTIC_EXPLORER, ATLANTIC_RPC, FAUCET_SPONSOR, SPONSOR_REGISTRY } from "../lib/network";
 import { database, defaultDatabaseName, validDatabaseName } from "./db";
@@ -30,13 +31,17 @@ export function settings() {
   const env = process.env;
   const originUrl = url(env.APP_ORIGIN);
   const faucetWarmup = env.DEMO_FAUCET_WARMUP === "1";
+  const onboarding = address(env.WELCOME_ONBOARDING_ADDRESS);
+  const published: { onboarding: string; playground?: string } = manifest;
+  const defaultPlayground = onboarding === address(published.onboarding) ? published.playground : undefined;
   return {
     origin: originUrl ? new URL(originUrl).origin : undefined,
     dbUri: env.MONGODB_URI?.trim(),
     dbName: env.MONGODB_DB?.trim() || defaultDatabaseName,
     rpcUrl: url(env.ATLANTIC_RPC_URL),
     sponsor: address(env.WELCOME_SPONSOR_ADDRESS),
-    onboarding: address(env.WELCOME_ONBOARDING_ADDRESS),
+    onboarding,
+    playground: address(env.WELCOME_PLAYGROUND_ADDRESS ?? defaultPlayground),
     registry: address(env.WELCOME_REGISTRY_ADDRESS) ?? getAddress(SPONSOR_REGISTRY),
     deployBlock: decimal(env.WELCOME_DEPLOY_BLOCK),
     issuer: account(env.VOUCHER_ISSUER_PRIVATE_KEY),
@@ -50,7 +55,9 @@ export function settings() {
   };
 }
 
-export type Settings = Omit<ReturnType<typeof settings>, "faucetWarmup"> & { faucetWarmup?: boolean };
+export type Settings = Omit<ReturnType<typeof settings>, "faucetWarmup" | "playground"> & {
+  faucetWarmup?: boolean; playground?: Address | null;
+};
 export type Deployment = Settings & { rpcUrl: string; sponsor: Address; onboarding: Address; deployBlock: bigint; network: string };
 
 export function deployment(config: Settings): Deployment | null {
@@ -73,6 +80,7 @@ export function publicSettings(config: Settings): AppConfig {
     explorerUrl: ATLANTIC_EXPLORER,
     sponsor: config.sponsor,
     onboarding: config.onboarding,
+    ...(config.faucetWarmup && config.playground ? { playground: config.playground } : {}),
     registry: config.registry,
     funder: config.operator?.address ?? null,
     sponsorshipMode: config.faucetWarmup ? "faucet-warmup" : "welcome",

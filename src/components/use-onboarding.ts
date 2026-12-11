@@ -1,8 +1,8 @@
 "use client";
 
 import { useCallback, useEffect, useRef, useState } from "react";
-import { encodeFunctionData, isAddressEqual, type Hex } from "viem";
-import { actionFunctions, onboardingAbi } from "../lib/contracts";
+import { isAddressEqual, type Hex } from "viem";
+import { actionFunctions, playgroundCall } from "../lib/contracts";
 import type { ActionId, SponsorQuote, TransactionRecord, WalletStatus } from "../lib/model";
 import { parseNativeFields, signSponsoredTransaction } from "../lib/native";
 import { ATLANTIC_CHAIN_ID, FAUCET_SPONSOR } from "../lib/network";
@@ -159,19 +159,21 @@ export function useOnboarding() {
   async function sponsor(action: ActionId) {
     const payer = config?.sponsorshipPayer ?? config?.sponsor;
     const warmup = config?.sponsorshipMode === "faucet-warmup";
-    if (!wallet || wallet.kind !== "local" || !config?.onboarding || !config.sponsor || !payer
-      || (warmup ? action !== "register" || !isAddressEqual(payer, FAUCET_SPONSOR) : !isAddressEqual(payer, config.sponsor))
-      || currentSnapshot?.error || status?.eligibility !== "eligible"
+    const test = action === "runTest";
+    const target = test ? config?.playground : config?.onboarding;
+    if (!wallet || wallet.kind !== "local" || !config?.configured || !target || !payer
+      || (warmup ? (action !== "register" && !test) || !isAddressEqual(payer, FAUCET_SPONSOR)
+        : test || !config.sponsor || !isAddressEqual(payer, config.sponsor))
+      || currentSnapshot?.error || status?.eligibility !== "eligible" || (test && (!status.registered || !status.playground?.remaining))
       || !status.actions.some((entry) => entry.id === action && entry.eligible)
       || inFlight) return;
-    const onboarding = config.onboarding;
+    const calldata = test ? playgroundCall.selector : actionFunctions[action].selector;
     await run("Preparing sponsored transaction…", async (stillConnected) => {
       const quote = await api<SponsorQuote>("/api/sponsor/prepare", { action });
       const fields = parseNativeFields(quote.transaction);
-      const calldata = encodeFunctionData({ abi: onboardingAbi, functionName: actionFunctions[action].name });
-      if (fields.chainId !== ATLANTIC_CHAIN_ID || !fields.to || !isAddressEqual(fields.to, onboarding)
+      if (fields.chainId !== ATLANTIC_CHAIN_ID || !isAddressEqual(fields.to, target)
         || !isAddressEqual(fields.payer, payer) || fields.value !== 0n || fields.data !== calldata
-        || (fields.accessList?.length ?? 0) !== 0) {
+        || (warmup && fields.payerData !== "0x") || (fields.accessList?.length ?? 0) !== 0) {
         throw new Error("The sponsored quote did not match the chosen action.");
       }
       if (!stillConnected()) return;

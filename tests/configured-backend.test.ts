@@ -6,7 +6,7 @@ import {
 } from "viem";
 import { generatePrivateKey, privateKeyToAccount } from "viem/accounts";
 import { GET as cronGet } from "../src/app/api/cron/indexer/route";
-import { actionFunctions, registryAbi, onboardingAbi, sponsorAbi } from "../src/lib/contracts";
+import { actionFunctions, registryAbi, onboardingAbi, playgroundAbi, playgroundCall, sponsorAbi } from "../src/lib/contracts";
 import { decodeSignedSponsoredTransaction, parseNativeFields, signSponsoredTransaction } from "../src/lib/native";
 import { ATLANTIC_CHAIN_ID } from "../src/lib/network";
 import { parseVoucherData, voucherTypedData } from "../src/lib/voucher";
@@ -25,6 +25,7 @@ vi.mock("next/server", async (original) => ({ ...await original<typeof import("n
 const sponsor = getAddress("0x0000000000000000000000000000000000000061");
 const onboarding = getAddress("0x0000000000000000000000000000000000000062");
 const registry = getAddress("0x0000000000000000000000000000000000000063");
+const playground = getAddress("0x0000000000000000000000000000000000000064");
 const faucetSponsor = getAddress("0x0873e89858d3b08da1b7bd63a8846a12ffdb1356");
 const fundKey = generatePrivateKey();
 const quoteKey = generatePrivateKey();
@@ -39,7 +40,7 @@ const firstInvite = "testing-only-fixture-invite-one";
 const secondInvite = "testing-only-fixture-invite-two";
 const grant = parseEther("0.01");
 
-type Account = { active: boolean; balance: bigint; nonce: number; limit: number; used: number; registered: boolean; badge: boolean };
+type Account = { active: boolean; balance: bigint; nonce: number; limit: number; used: number; registered: boolean; badge: boolean; tests: number };
 type RpcCall = { id: number; method: string; params?: unknown[] };
 
 class Fixture {
@@ -64,7 +65,7 @@ class Fixture {
   account(address: Address) {
     const key = getAddress(address);
     const account = this.accounts.get(key) ?? {
-      active: false, balance: 0n, nonce: 0, limit: 0, used: 0, registered: false, badge: false,
+      active: false, balance: 0n, nonce: 0, limit: 0, used: 0, registered: false, badge: false, tests: 0,
     };
     this.accounts.set(key, account);
     return account;
@@ -108,9 +109,9 @@ class Fixture {
     this.included.push(hash);
   }
 
-  contract(to: Address, data: Hex) {
+  contract(to: Address, data: Hex, from?: Address) {
     const abi: Abi = isAddressEqual(to, sponsor) || isAddressEqual(to, faucetSponsor)
-      ? sponsorAbi : isAddressEqual(to, onboarding) ? onboardingAbi : registryAbi;
+      ? sponsorAbi : isAddressEqual(to, onboarding) ? onboardingAbi : isAddressEqual(to, playground) ? playgroundAbi : registryAbi;
     const { functionName, args } = decodeFunctionData({ abi, data });
     const address = args?.[0] as Address | undefined;
     if (functionName === "quotas" && address && this.unavailableQuotas.has(getAddress(address))) {
@@ -122,12 +123,14 @@ class Fixture {
       demoBudgetWei: this.demoBudget, demoAllocatedWei: this.demoAllocated, demoWalletBudgetWei: 10n ** 15n,
       quotas: [account?.limit ?? 0, account?.used ?? 0, 10n ** 15n, 10n ** 15n, true],
       registered: account?.registered ?? false, hasBadge: account?.badge ?? false,
+      onboarding, MAX_CALLS_PER_WALLET: 3, actionsUsed: account?.tests ?? 0,
       lockedBalanceOf: typeof address === "string" && /^0x[0-9a-f]{40}$/i.test(address) &&
         isAddressEqual(address, faucetSponsor) ? parseEther("1000") : this.locked,
       maxGasPriceOf: this.feeCap, withdrawalOf: [0n, 0n],
       rules: [150_000n, price, true], canPay: this.policyAllows, willPay: this.policyAllows,
     };
-    if (functionName === "register" || functionName === "claimWelcomeBadge") return "0x";
+    if (functionName === "runTest" && from && this.account(from).tests >= 3) throw new Error("Test limit reached");
+    if (functionName === "register" || functionName === "claimWelcomeBadge" || functionName === "runTest") return "0x";
     if (!(functionName in result)) throw new Error(`Unexpected fixture function ${functionName}`);
     return encodeFunctionResult({ abi, functionName, result: result[functionName] });
   }
@@ -146,8 +149,8 @@ class Fixture {
       case "eth_getLogs": return [];
       case "eth_sendRawTransaction": return this.transfer(arg);
       case "eth_call": {
-        const { to, data } = req.params?.[0] as { to: Address; data: Hex };
-        const result = this.contract(to, data);
+        const { to, data, from } = req.params?.[0] as { to: Address; data: Hex; from?: Address };
+        const result = this.contract(to, data, from);
         if (isAddressEqual(to, sponsor) &&
             decodeFunctionData({ abi: sponsorAbi, data }).functionName === "demoAllocatedWei" && this.pauseAfterAllocation) {
           return this.pauseAfterAllocation(result);
@@ -188,6 +191,7 @@ beforeEach(async () => {
     MONGODB_DB: db.name,
     WELCOME_SPONSOR_ADDRESS: sponsor,
     WELCOME_ONBOARDING_ADDRESS: onboarding,
+    WELCOME_PLAYGROUND_ADDRESS: "",
     WELCOME_REGISTRY_ADDRESS: registry,
     WELCOME_DEPLOY_BLOCK: String(block),
     WELCOME_VAULT_MIN_WEI: String(parseEther("20")),
@@ -231,6 +235,37 @@ function deferred() {
 }
 
 describe("configured native sponsorship (fixture RPC)", () => {
+  it("unlocks the exact public test call after registration and reads the allowance from Atlantic", async () => {
+    vi.stubEnv("WELCOME_PLAYGROUND_ADDRESS", playground);
+    activateWarmupWallets();
+    await expect(prepare(db, chain, a.address, "runTest")).rejects.toMatchObject({ code: "action_unavailable" });
+
+    const account = fixture.account(a.address);
+    account.registered = true;
+    expect(await walletStatus(db, chain, a.address)).toMatchObject({
+      eligibility: "eligible", balanceWei: "0", remaining: 0, playground: { used: 0, remaining: 3, limit: 3 },
+    });
+    await expect(prepare(db, chain, a.address, "register")).rejects.toMatchObject({ code: "action_unavailable" });
+    const quote = await prepare(db, chain, a.address, "runTest");
+    expect(quote.transaction).toMatchObject({ to: playground, data: playgroundCall.selector, value: "0", payer: faucetSponsor.toLowerCase(), payerData: "0x" });
+    const raw = await signSponsoredTransaction(parseNativeFields(quote.transaction), a);
+    account.nonce++;
+    const stale = await prepare(db, chain, a.address, "runTest");
+    const staleRaw = await signSponsoredTransaction(parseNativeFields(stale.transaction), a);
+    const { hash } = await broadcast(db, chain, a.address, raw);
+    expect(await transactionRecord(db, chain, hash)).toMatchObject({ action: "runTest", status: "pending" });
+    await expect(prepare(db, chain, a.address, "runTest")).rejects.toMatchObject({ code: "transaction_in_progress" });
+
+    account.tests = 3;
+    await db.collection("operations").updateOne({ hash }, { $set: { status: "confirmed" } });
+    await expect(broadcast(db, chain, a.address, staleRaw)).rejects.toMatchObject({ code: "preflight_failed" });
+    await expect(broadcast(db, chain, a.address, raw)).resolves.toEqual({ hash });
+    expect(fixture.submitted).toEqual([raw]);
+    expect(await walletStatus(db, chain, a.address)).toMatchObject({ eligibility: "exhausted", playground: { remaining: 0 } });
+    await expect(prepare(db, chain, a.address, "runTest")).rejects.toMatchObject({ code: "action_unavailable" });
+    await expect(prepare(db, chain, b.address, "runTest")).rejects.toMatchObject({ code: "action_unavailable" });
+  });
+
   it("honors independent quotes when two active warmup wallets have identical transaction fields", async () => {
     activateWarmupWallets();
     const [first, second] = await Promise.all([

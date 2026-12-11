@@ -4,7 +4,7 @@ import { FAUCET_SPONSOR } from "../lib/network";
 import type { RawLog, RawReceipt, RawTransaction, Runtime } from "./chain";
 
 // The campaign warmup confirmed registration with this gas limit and empty payerData.
-export const faucetRegistrationGas = 100_000n;
+export const faucetActionGas = 100_000n;
 const faucetApprovalTopic = "0x7aeb3a6fc5527c1e9210b99d13a68b8456610b8d2d24aa64cf8ae060a911f372";
 
 export function faucetApprovalLog(log: RawLog): boolean {
@@ -31,5 +31,5 @@ export async function faucetAvailable(chain: Runtime, head: { number: bigint; ba
     chain.client.readContract({ ...registry, functionName: "maxGasPriceOf" }),
     chain.client.readContract({ ...registry, functionName: "withdrawalOf" }),
   ]);
-  return pending[0] === 0n && price <= cap && locked >= price * faucetRegistrationGas;
+  return pending[0] === 0n && price <= cap && locked >= price * faucetActionGas;
 }

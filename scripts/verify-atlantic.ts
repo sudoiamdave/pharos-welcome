@@ -5,7 +5,7 @@ import {
   type Address, type Hash, type Hex,
 } from "viem";
 import type { PrivateKeyAccount } from "viem/accounts";
-import { fixtureAbi, onboardingAbi, registryAbi, sponsorAbi } from "../src/lib/contracts";
+import { fixtureAbi, onboardingAbi, playgroundAbi, playgroundCall, registryAbi, sponsorAbi } from "../src/lib/contracts";
 import { nativeSigningHash, NATIVE_TRANSACTION_TYPE, signSponsoredTransaction, type NativeFields } from "../src/lib/native";
 import { ATLANTIC_CHAIN_ID, ATLANTIC_EXPLORER, SPONSOR_REGISTRY } from "../src/lib/network";
 import { issueVoucher, paymentContext } from "../src/lib/voucher";
@@ -110,7 +110,7 @@ async function isolateReceipt(
     hash, explorer: explorer(hash), receipt,
     transaction: {
       type: transaction.type, from: transaction.from, to: transaction.to, input: transaction.input,
-      payer: transaction.payer, nonce: transaction.nonce, blockHash: transaction.blockHash, hash: transaction.hash,
+      payer: transaction.payer, nonce: transaction.nonce, value: transaction.value, blockHash: transaction.blockHash, hash: transaction.hash,
     },
     block: { number: after, previousNumber: before, hash: block.hash, index: receipt.transactionIndex },
     senderBefore, senderAfter,
@@ -568,6 +568,47 @@ async function hostedProof(fundingHash: Hash, sweepHash: Hash, registrationHash:
   console.log("Hosted FaucetSponsor registration " + registration.explorer + "\nEvidence " + path);
 }
 
+async function playgroundProof(registrationHash: Hash, testHashes: [Hash, Hash]) {
+  const deployment = loadDeployment();
+  requireThat(deployment?.onboarding && deployment.playground, "The manifest must identify WelcomeOnboarding and SponsoredPlayground");
+  const { playground, onboarding } = deployment;
+  const { publicClient: client } = await connectAtlantic({ batch: true, timeout: 35_000, retryCount: 2 });
+  const registration = await isolateReceipt(client, faucetSponsor, registrationHash);
+  const wallet = registration.transaction.from;
+  requireThat(registration.transaction.type === NATIVE_TRANSACTION_TYPE && registration.receipt.status === "0x1"
+    && sameAddress(registration.transaction.to, onboarding) && registration.payer === "sponsor"
+    && registration.transaction.input === encodeFunctionData({ abi: onboardingAbi, functionName: "register" })
+    && BigInt(registration.transaction.value) === 0n
+    && registration.senderBefore === 0n && registration.senderAfter === 0n, "Expected a finalized zero-PHRS sponsored registration");
+  assertRegistrationEvent(registration.receipt, wallet, onboarding);
+
+  const testTopic = toEventSelector("TestRun(address,uint8)");
+  const actionCount = (blockNumber: bigint) => client.readContract({
+    address: playground, abi: playgroundAbi, functionName: "actionsUsed", args: [wallet], blockNumber,
+  });
+  const tests = [];
+  let previous = registration;
+  for (const hash of testHashes) {
+    const observed = await isolateReceipt(client, faucetSponsor, hash);
+    requireThat(observed.block.number > previous.block.number && observed.receipt.status === "0x1"
+      && observed.transaction.type === NATIVE_TRANSACTION_TYPE && observed.payer === "sponsor"
+      && sameAddress(observed.transaction.from, wallet) && sameAddress(observed.transaction.to, playground)
+      && observed.transaction.input === playgroundCall.selector && BigInt(observed.transaction.value) === 0n
+      && observed.senderBefore === 0n && observed.senderAfter === 0n, "Expected a finalized zero-PHRS sponsored test call in order");
+    const event = observed.receipt.logs.find((log) => sameAddress(log.address, playground) && log.topics[0] === testTopic);
+    requireThat(event, "The test receipt has no TestRun event");
+    const { args } = decodeEventLog({ abi: playgroundAbi, eventName: "TestRun", data: event.data, topics: event.topics });
+    const [before, after] = await Promise.all([actionCount(observed.block.number - 1n), actionCount(observed.block.number)]);
+    requireThat(sameAddress(args.wallet, wallet) && args.count === after && before === tests.length && after === before + 1,
+      "The test call did not increase the connected wallet's on-chain count");
+    tests.push({ ...observed, countBefore: before, countAfter: after });
+    previous = observed;
+  }
+  const path = proofPath("playground");
+  writeJson(path, { status: "verified", chainId: ATLANTIC_CHAIN_ID, wallet, onboarding, playground, payer: faucetSponsor, registration, tests });
+  console.log(`Sponsored registration ${registration.explorer}\n${tests.map((test) => test.explorer).join("\n")}\nEvidence ${path}`);
+}
+
 async function verifyFaucetFixture(
   client: AtlanticConnection["publicClient"], fixture: Address, hash: Hash, value: 0n | 1n,
 ) {
@@ -652,6 +693,13 @@ async function warmup() {
 
 await run(async () => {
   const args = process.argv.slice(2);
+  if (args[0] === "--playground-proof") {
+    const [, register, first, second] = args;
+    requireThat(args.length === 4 && isHash(register) && isHash(first) && isHash(second),
+      "Use --playground-proof <registration hash> <first test hash> <second test hash>");
+    await playgroundProof(register, [first, second]);
+    return;
+  }
   if (args[0] === "--hosted-proof") {
     const [, funding, sweep, register] = args;
     requireThat(args.length === 4 && isHash(funding) && isHash(sweep) && isHash(register),
@@ -667,7 +715,7 @@ await run(async () => {
     return;
   }
   requireThat(args.length <= 1 && (args.length === 0 || ["--pilot", "--warmup", "--faucet-register"].includes(args[0])),
-    "Use verify:atlantic with no arguments, --pilot, --warmup, --faucet-register, --hosted-proof or --assigned-proof");
+    "Use verify:atlantic with no arguments, --pilot, --warmup, --faucet-register, --playground-proof, --hosted-proof or --assigned-proof");
   if (args[0] === "--warmup") await warmup();
   else if (args[0] === "--faucet-register") await faucetRegistration();
   else if (args[0] === "--pilot") await pilot();

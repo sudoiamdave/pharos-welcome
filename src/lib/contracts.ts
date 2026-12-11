@@ -65,7 +65,17 @@ export const fixtureAbi = parseAbi([
   "event Recorded(address indexed wallet, uint256 value)",
 ]);
 
+export const playgroundAbi = parseAbi([
+  "function onboarding() view returns (address)",
+  "function MAX_CALLS_PER_WALLET() view returns (uint8)",
+  "function actionsUsed(address wallet) view returns (uint8)",
+  "function runTest()",
+  "event TestRun(address indexed wallet, uint8 count)",
+]);
+
+export const playgroundCall = { name: "runTest", selector: toFunctionSelector("runTest()") } as const;
+
 export const actionFunctions = {
   register: { name: "register", selector: toFunctionSelector("register()") },
   claimBadge: { name: "claimWelcomeBadge", selector: toFunctionSelector("claimWelcomeBadge()") },
-} as const satisfies Record<ActionId, { name: string; selector: string }>;
+} as const satisfies Record<Exclude<ActionId, "runTest">, { name: string; selector: string }>;

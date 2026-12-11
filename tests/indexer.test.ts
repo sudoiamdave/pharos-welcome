@@ -4,7 +4,7 @@ import {
   type Address, type Hex,
 } from "viem";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { actionFunctions, registryAbi, sponsorAbi } from "../src/lib/contracts";
+import { actionFunctions, playgroundCall, registryAbi, sponsorAbi } from "../src/lib/contracts";
 import type { TransactionRecord } from "../src/lib/model";
 import { runtime, type RawLog, type RawReceipt, type RawTransaction } from "../src/server/chain";
 import type { Deployment } from "../src/server/config";
@@ -21,6 +21,7 @@ const onboarding = getAddress("0xe000000000000000000000000000000000000005");
 const registry = getAddress("0xf000000000000000000000000000000000000006");
 const otherSponsor = getAddress("0xa000000000000000000000000000000000000007");
 const otherTarget = getAddress("0xb000000000000000000000000000000000000008");
+const playground = getAddress("0xe000000000000000000000000000000000000009");
 const faucetSponsor = getAddress("0x0873e89858d3b08da1b7bd63a8846a12ffdb1356");
 const faucetApproval = "0x7aeb3a6fc5527c1e9210b99d13a68b8456610b8d2d24aa64cf8ae060a911f372";
 const network = "atlantic-indexer-test";
@@ -446,6 +447,27 @@ describe("Atlantic ledger integration with local RPC fixtures", () => {
     expect(await transactionRecord(db, chain, receipt)).toMatchObject({
       status: "failed", payer: "sponsor", sponsorshipPayer: faucetSponsor, feeWei: "42",
     });
+  });
+
+  it("indexes a finalized test call only with its application event and attributes the FaucetSponsor charge", async () => {
+    chain = runtime({ ...chain.config, playground });
+    const options = { to: playground, input: playgroundCall.selector, payer: faucetSponsor, approved: true, gasUsed: 21n } as const;
+    const id = fixture.transaction(1n, options);
+    const event = fixture.event(1n, id, playground, [topic("TestRun(address,uint8)"), indexed(walletA)],
+      encodeAbiParameters([{ type: "uint8" }], [1]));
+    fixture.receipts.get(id)!.logs.push(event);
+    const noEvent = fixture.transaction(2n, options);
+    const wrongSender = fixture.event(2n, noEvent, playground, [topic("TestRun(address,uint8)"), indexed(walletB)],
+      encodeAbiParameters([{ type: "uint8" }], [2]));
+    fixture.receipts.get(noEvent)!.logs.push(wrongSender);
+    fixture.finalized = 2n;
+    fixture.faucetVaults.set(0n, 1_000n);
+    fixture.faucetVaults.set(1n, 958n);
+    fixture.faucetVaults.set(2n, 916n);
+
+    await sync();
+    expect(await transactionRecord(db, chain, id)).toMatchObject({ action: "runTest", status: "confirmed", payer: "sponsor", feeWei: "42" });
+    expect(await transactionRecord(db, chain, noEvent)).toMatchObject({ action: "runTest", status: "failed", payer: "sponsor", feeWei: "42" });
   });
 
   it("counts an approved application failure while its fee is still unresolved", async () => {

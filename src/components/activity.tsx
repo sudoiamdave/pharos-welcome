@@ -6,6 +6,7 @@ import { phrs, shortAddress } from "./wallet-provider";
 const actionLabels: Record<TransactionRecord["action"], string> = {
   register: "Register wallet",
   claimBadge: "Claim welcome badge",
+  runTest: "Run contract test",
   other: "Sponsor policy call",
 };
 

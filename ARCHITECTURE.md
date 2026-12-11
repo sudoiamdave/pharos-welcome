@@ -20,6 +20,8 @@ With the draft's sender-as-caller configuration, a correctly vouched self-paid c
 
 `WelcomeOnboarding` records registration and welcome badge flags for the original caller. An ordinary call can also register. A wallet's onboarding state comes from the contract and a claim of sponsorship comes from transaction evidence.
 
+`SponsoredPlayground` binds to a `WelcomeOnboarding` deployment at creation. Each `runTest()` call checks `registered(msg.sender)` and the wallet's three-call cap, increments `actionsUsed`, and emits `TestRun(wallet, count)` in the same transaction. Ordinary calls are subject to the same gate and cap. FaucetSponsor's existing policy decides whether to cover the transaction fee.
+
 ## App and API
 
 | Route | Operation |
@@ -37,12 +39,14 @@ Public warmup uses FaucetSponsor for one registration per eligible Atlantic EOA.
 
 The grant reservation runs in a MongoDB transaction against the operator's balance at a known Atlantic block. It budgets the new grant and maximum transfer fee alongside unsettled funding reservations. The operator nonce at that block identifies transfers already reflected in the balance. Confirmed balance returns replenish the operator's funds.
 
+With a configured playground, the Guide and quote endpoint check finalized registration and the wallet's remaining test allowance. The server simulates the selected call and FaucetSponsor's policy before quoting. The browser verifies the target, selector, payer, and zero value before signing, and the server matches the signed envelope to the wallet's quote before relaying it.
+
 Each warmup quote binds to the connected wallet because FaucetSponsor uses empty payer data. A fresh quote can renew a definitively refused submission within the retry cap. Canonically indexed outcomes are terminal.
 
 ## Fee attribution
 
-Index finalized approval and onboarding events and check their transactions. An approval log in a native envelope with the expected payer associates the callback with its receipt. Sum receipt `gasUsed × effectiveGasPrice` per block and reconcile the registry's historical balance and other recorded movements before adding exact sponsor expenditure. An account balance change in an isolated block can establish a sender-paid rejection. Mark ambiguous fees as unresolved. Store chain-derived evidence and the index cursor so the dashboard can report data freshness.
+Index finalized approval, onboarding, and `TestRun` events and check their transactions. An approval log in a native `0x53` envelope with the expected payer associates the callback with its receipt. Sum receipt `gasUsed × effectiveGasPrice` per block and reconcile the registry's historical balance and other recorded movements before adding exact sponsor expenditure. An account balance change in an isolated block can establish a sender-paid rejection. Mark ambiguous fees as unresolved. Store chain-derived evidence and the index cursor so the dashboard can report data freshness.
 
-The browser confirms registration or badge success on a finalized transaction with the matching action event. An activated wallet can then read the contract directly, refresh its allowance, and independently inspect the receipt on Atlantic Explorer.
+The browser confirms registration, badge, or test success on a finalized transaction with the matching action event. The test counter comes from `SponsoredPlayground`, and the receipt shows the independently verified payer and fee.
 
 Campaign warmup attribution reconciles all verified FaucetSponsor approvals in the receipt block. WelcomeSponsor's spending totals use its own reconciled charges.
