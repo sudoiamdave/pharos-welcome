@@ -10,7 +10,7 @@ Use Atlantic testnet wallets under your control. The CLI defaults to the officia
 | WelcomeOnboarding | [`0xcd898ad71787c932c1ebe00ed1d20de3eeae7aca`](https://atlantic.pharosscan.xyz/address/0xcd898ad71787c932c1ebe00ed1d20de3eeae7aca) | [Block 34190528](https://atlantic.pharosscan.xyz/tx/0x5bbb6a98e029bae26a305f2a58412f5f6526cf737a53c135225c9a8cf36371b0) |
 | BoundaryFixture | [`0xe82128e45d0550aa7bf78f61f0a5a9c8ad73b3e6`](https://atlantic.pharosscan.xyz/address/0xe82128e45d0550aa7bf78f61f0a5a9c8ad73b3e6) | [Block 34190537](https://atlantic.pharosscan.xyz/tx/0xb9c6c7a76704b904f56c26f9cccf16f056634485d7cb619ae98a857d4e1c9082) |
 
-The deployments finalized in ordinary transactions using the official public RPC. PharosScan's SocialScan command API accepted each contract's standard JSON source verification. The vault remains unfunded. The public bytecode check is reproducible with `forge build && npm run verify:contracts`. [Receipt and bytecode evidence](evidence/atlantic-deployments.json) · [SocialScan verification API](https://thehemera.gitbook.io/explorer-api/verify-smart-contract/verify-smart-contract/verify-with-socialscan-api)
+The deployments finalized in ordinary transactions using the official public RPC. PharosScan's SocialScan command API accepted each contract's standard JSON source verification. The public bytecode check is reproducible with `forge build && npm run verify:contracts`. [Receipt and bytecode evidence](evidence/atlantic-deployments.json) · [SocialScan verification API](https://thehemera.gitbook.io/explorer-api/verify-smart-contract/verify-smart-contract/verify-with-socialscan-api)
 
 ## Confirmed sponsor configuration
 
@@ -83,9 +83,28 @@ The Guide accepts one invite per wallet per mode. Once the wallet is active and 
 
 Omit `DEMO_FAUCET_WARMUP` or set it to `0` to use WelcomeSponsor vouchers and quotas. Let outstanding grants and balance returns settle before switching modes. Follow the funded pilot procedure before enabling WelcomeSponsor actions.
 
+### WelcomeSponsor admission trial
+
+The first 0.001 PHRS deposit and Account A's one-attempt grant finalized. The live `canPay` preview approved the fixture call. Atlantic returned `TX_SPONSOR_BELOW_WATER_LEVEL` at submission, with no receipt. The vault retained 0.001 PHRS and Account A still had one unused attempt. A funded native pilot is needed to determine the exact admission floor and run the full A/B/C verification. [Deposit receipt](https://atlantic.pharosscan.xyz/tx/0xb284dd110498ebf4a25add7553604f85deba1e511f6b07825c8a1d22249fd930) · [Account A grant](https://atlantic.pharosscan.xyz/tx/0xd1de5a90d216d4d95544e0aba4319330968ddab9db4a9a945badde94af27a430) · [Admission evidence](evidence/atlantic-custom-admission.json)
+
+### Verify a hosted registration
+
+Pass the finalized activation grant, balance return, and registration hashes in that order. Use the deployment manifest for the app that issued the grant.
+
+```sh
+npm run verify:atlantic -- --hosted-proof \
+  0x41762cd490650c8c50c4948e2e0faac79e28f5ea3ba16335a75756967d83b410 \
+  0xf01d9f303cc1b80554fc04627ece89db5a2f0b7da31e8439900e70db04e4aacb \
+  0xa342367d6173948ce65eb9713fe8184dfdee2e1251f8bf0ff4b975b57509c0bb
+```
+
+The verifier uses public RPC reads to check the grant and return transfers, historical wallet balances and nonces, matching approval and registration events, and the exact FaucetSponsor registry debit. It writes `evidence/atlantic-browser-warmup.json` by default. Set `ATLANTIC_EVIDENCE_DIR` to save a reproduction separately. [Hosted receipts and verifier output](TEST_REPORT.md#production-browser-verification)
+
 ## Vercel hosting
 
-The public deployment uses `https://pharos-welcome.vercel.app` as its application origin. The judge demo displays the verified warmup receipt and keeps the registration controls tied to live wallet and sponsor state. [Hosted app](https://pharos-welcome.vercel.app) · [Judge demo](https://pharos-welcome.vercel.app/demo)
+Production deployment `dpl_GiA1PV1eRr8R2qHjGP61tFgr51YS` from commit `75d5965` was Ready. The public origin is `https://pharos-welcome.vercel.app`. The landing page, judge demo, and sponsor console each returned HTTP 200. The Atlas-backed app reported `configured: true` and used the public Atlantic RPC. [Hosted app](https://pharos-welcome.vercel.app) · [Judge demo](https://pharos-welcome.vercel.app/demo) · [Hosted configuration](https://pharos-welcome.vercel.app/api/config)
+
+The demo operator received a finalized 0.002 PHRS top-up before the production Chromium run. The operator sent a 0.001 PHRS activation grant, and the wallet returned 0.000979 PHRS before submitting its sponsored registration. [Operator funding](https://atlantic.pharosscan.xyz/tx/0x31c327007c43a6bada2f5b9e3370e1b933e106b87011cd6087b5c63914069293) · [Hosted browser evidence](evidence/atlantic-browser-warmup.json)
 
 The Atlas CLI created project **Pharos Welcome** and the free M0 cluster **pharos-welcome** in AWS US East. The app uses database `pharos_welcome` with a database-scoped read/write user. The local connection settings belong in the ignored `.env.local` file.
 
@@ -119,7 +138,7 @@ After deploying, open the app at the configured origin. Exercise sign-in, invite
 
 For the public Vercel Hobby deployment, Atlas documents `0.0.0.0/0` in the dedicated Pharos Welcome project's IP access list because Vercel uses dynamic outbound addresses. Keep the database-scoped credentials and the TLS SRV connection. A hosted request to `/api/config` must return HTTP 200 with `configured: true` before testing wallet sign-in. [Atlas Vercel access lists](https://www.mongodb.com/docs/atlas/reference/partner-integrations/vercel/#std-label-vercel-access-lists) · [Hosted configuration check](https://pharos-welcome.vercel.app/api/config)
 
-The production release passed that check after the access entry was added through Atlas CLI. The hosted Guide read the confirmed wallet state, the sponsor console opened with an owner signature, and the cron route completed an index batch. [Production verification](TEST_REPORT.md)
+The prior release passed that check after the access entry was added through Atlas CLI. The hosted Guide read the confirmed wallet state, the sponsor console opened with an owner signature, and the cron route completed an index batch. [Prior hosted checks](TEST_REPORT.md#prior-hosted-release)
 
 Before judging, disable the boundary fixture selector through the owner console after collecting its receipts. Activate the pause control if you need to stop new sponsored approvals. Resume after the issue is resolved and the current settings pass preflight.
 

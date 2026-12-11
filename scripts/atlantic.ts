@@ -29,10 +29,12 @@ export function sameAddress(a: string | null | undefined, b: string | null | und
   return a != null && b != null && a.toLowerCase() === b.toLowerCase();
 }
 
-export async function connectAtlantic() {
+export async function connectAtlantic({
+  batch = false, timeout = 15_000, retryCount = 0,
+}: { batch?: boolean; timeout?: number; retryCount?: number } = {}) {
   const url = process.env.ATLANTIC_RPC_URL?.trim() || ATLANTIC_RPC;
   requireThat(url.startsWith("https://"), "Use an HTTPS Atlantic Testnet endpoint in ATLANTIC_RPC_URL");
-  const transport = http(url, { retryCount: 0, timeout: 15_000 });
+  const transport = http(url, { retryCount, timeout, batch });
   const publicClient = createPublicClient({ chain: atlantic, transport, pollingInterval: 2_000 });
   requireThat(await publicClient.getChainId() === ATLANTIC_CHAIN_ID, "RPC must report Atlantic chain ID 688689");
   return {

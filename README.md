@@ -8,6 +8,10 @@ Pharos Welcome lets a dApp sponsor a new user's first actions on Pharos Atlantic
 
 Open the judge demo to check a test wallet, enter a demo invite and inspect a finalized registration. The Guide displays the active sponsor, available actions and actual fee payer. [Pharos Welcome](https://pharos-welcome.vercel.app) · [Judge demo](https://pharos-welcome.vercel.app/demo)
 
+A fresh wallet received an activation grant in the hosted Guide, returned its balance, and submitted a native `0x53` registration with 0 PHRS before and after. FaucetSponsor paid 0.000082473 PHRS, and the Guide showed **0 of 1 registrations** remaining. [Finalized registration](https://atlantic.pharosscan.xyz/tx/0xa342367d6173948ce65eb9713fe8184dfdee2e1251f8bf0ff4b975b57509c0bb) · [Hosted browser evidence](evidence/atlantic-browser-warmup.json)
+
+The WelcomeSponsor pilot, Track 1 custom policy boundary receipts, and A/B/C quota checks are pending. [Live verification status](TEST_REPORT.md#feature-status)
+
 ## Run locally
 
 Use Node.js 24 or later, npm, and [Foundry](https://book.getfoundry.sh/getting-started/installation).
@@ -27,8 +31,6 @@ On the landing page, connect a wallet, scroll through the activation story, or g
 The user can create a dedicated browser testnet wallet or connect an encrypted Ethereum JSON keystore. The wallet signs the native `0x53` transaction locally. Sponsor owners use an injected EVM wallet for ordinary policy updates on Atlantic.
 
 The three Atlantic contracts are deployed and source-verified. The app and CLI use the official public Atlantic RPC. Set the opt-in setting described in the deployment guide to let an invited wallet complete one registration with the campaign FaucetSponsor. WelcomeSponsor's voucher policy and badge action require its own funded registry vault. [Deployment manifest](deployments/atlantic.json) · [Finalized bytecode checks](evidence/atlantic-deployments.json) · [Deployment guide](DEPLOYMENT.md)
-
-An active wallet registered on the deployed onboarding contract with 0 PHRS before and after. The native `0x53` receipt and the exact vault debit show that FaucetSponsor covered 0.000082473 PHRS. [Confirmed registration](https://atlantic.pharosscan.xyz/tx/0x67ce606277f2dfd9aa7e078cab08d529fe34ed8a8f120f791e4f66b7dae3ba5c) · [Fee evidence](evidence/atlantic-faucet-registration.json)
 
 ## Run the checks
 

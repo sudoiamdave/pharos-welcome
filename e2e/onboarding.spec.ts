@@ -37,7 +37,7 @@ test("the demo exposes the finalized FaucetSponsor registration on a narrow view
   await expect(proof.getByText("0x53", { exact: true })).toBeVisible();
   await expect(proof.getByText("0.000082473 PHRS", { exact: true })).toBeVisible();
   await expect(proof.getByRole("link", { name: "View Atlantic receipt" })).toHaveAttribute(
-    "href", "https://atlantic.pharosscan.xyz/tx/0x67ce606277f2dfd9aa7e078cab08d529fe34ed8a8f120f791e4f66b7dae3ba5c",
+    "href", "https://atlantic.pharosscan.xyz/tx/0xa342367d6173948ce65eb9713fe8184dfdee2e1251f8bf0ff4b975b57509c0bb",
   );
   expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(320);
 });

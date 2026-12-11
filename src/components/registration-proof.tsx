@@ -1,11 +1,11 @@
 import { ArrowUpRight, CircleCheck } from "lucide-react";
 import { formatEther } from "viem";
-import evidence from "../../evidence/atlantic-faucet-registration.json";
+import evidence from "../../evidence/atlantic-browser-warmup.json";
 import styles from "./registration-proof.module.css";
 
 export function RegistrationProof() {
   const { registration } = evidence;
-  if (evidence.status !== "verified" || evidence.mode !== "faucet-warmup-registration" || registration.receipt.status !== "0x1") return null;
+  if (evidence.status !== "verified" || evidence.mode !== "hosted-warmup-registration" || registration.receipt.status !== "0x1") return null;
 
   return (
     <section className={`panel ${styles.proof}`} id="finalized-registration" aria-labelledby="registration-proof-title">
@@ -13,7 +13,7 @@ export function RegistrationProof() {
         <span className={`action-icon ${styles.icon}`}><CircleCheck size={20} aria-hidden="true" /></span>
         <div>
           <h2 id="registration-proof-title">Finalized registration</h2>
-          <p>FaucetSponsor paid the fee for this recorded Atlantic Testnet run.</p>
+          <p>FaucetSponsor paid the fee when a fresh wallet registered through this Guide.</p>
         </div>
       </div>
       <dl className={styles.facts}>

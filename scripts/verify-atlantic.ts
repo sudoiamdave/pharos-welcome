@@ -1,7 +1,7 @@
 import { mkdirSync, unlinkSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import {
-  decodeEventLog, encodeFunctionData, keccak256, padHex, parseEther, toEventSelector, zeroAddress,
+  decodeEventLog, encodeFunctionData, isHash, keccak256, padHex, parseEther, toEventSelector, zeroAddress,
   type Address, type Hash, type Hex,
 } from "viem";
 import type { PrivateKeyAccount } from "viem/accounts";
@@ -508,6 +508,66 @@ async function faucetRegistration() {
   }
 }
 
+async function verifyHostedActivation(
+  client: AtlanticConnection["publicClient"], funder: Address, wallet: Address, fundingHash: Hash, sweepHash: Hash,
+) {
+  const [fundingReceipt, sweepReceipt, funding, sweep] = await Promise.all([
+    receiptFor(client, fundingHash), receiptFor(client, sweepHash),
+    rawTransaction(client, fundingHash), rawTransaction(client, sweepHash),
+  ]);
+  const fundingBlock = BigInt(fundingReceipt.blockNumber);
+  const sweepBlock = BigInt(sweepReceipt.blockNumber);
+  requireThat(fundingReceipt.status === "0x1" && sweepReceipt.status === "0x1" && fundingBlock < sweepBlock
+    && funding.blockHash === fundingReceipt.blockHash && sweep.blockHash === sweepReceipt.blockHash
+    && sameAddress(funding.from, funder) && sameAddress(funding.to, wallet)
+    && sameAddress(sweep.from, wallet) && sameAddress(sweep.to, funder)
+    && funding.input === "0x" && sweep.input === "0x",
+    "Expected the finalized operator grant and wallet return transfer");
+  const grantWei = BigInt(funding.value);
+  const sweepFeeWei = BigInt(sweepReceipt.gasUsed) * BigInt(sweepReceipt.effectiveGasPrice);
+  const fundingFeeWei = BigInt(fundingReceipt.gasUsed) * BigInt(fundingReceipt.effectiveGasPrice);
+  const [initialBalanceWei, balanceAfterSweepWei, initialNonce, nonceAfterSweep] = await Promise.all([
+    client.getBalance({ address: wallet, blockNumber: fundingBlock - 1n }),
+    client.getBalance({ address: wallet, blockNumber: sweepBlock }),
+    client.getTransactionCount({ address: wallet, blockNumber: fundingBlock - 1n }),
+    client.getTransactionCount({ address: wallet, blockNumber: sweepBlock }),
+  ]);
+  requireThat(initialBalanceWei === 0n && initialNonce === 0 && nonceAfterSweep === 1 && balanceAfterSweepWei === 0n
+    && grantWei > 0n && BigInt(sweep.value) + sweepFeeWei === grantWei,
+    "The wallet must start at zero PHRS and return to zero on its first outgoing transaction");
+  return {
+    initialBalanceWei, initialNonce, fundingHash, fundingExplorer: explorer(fundingHash), fundingReceipt,
+    sweepHash, sweepExplorer: explorer(sweepHash), sweepReceipt, grantWei, fundingFeeWei, sweepFeeWei,
+    returnedWei: BigInt(sweep.value), nonceAfterSweep, balanceAfterSweepWei,
+  };
+}
+
+async function hostedProof(fundingHash: Hash, sweepHash: Hash, registrationHash: Hash) {
+  const deployment = loadDeployment();
+  requireThat(deployment?.onboarding, "The deployment manifest must identify WelcomeOnboarding");
+  const target = deployment.onboarding;
+  const funder = deployment.enroller;
+  const { publicClient: client } = await connectAtlantic({ batch: true, timeout: 35_000, retryCount: 2 });
+  const registration = await isolateReceipt(client, faucetSponsor, registrationHash);
+  const wallet = registration.transaction.from;
+  const calldata = encodeFunctionData({ abi: onboardingAbi, functionName: "register" });
+  requireThat(registration.transaction.type === NATIVE_TRANSACTION_TYPE && registration.receipt.status === "0x1"
+    && sameAddress(registration.transaction.to, target) && registration.transaction.input === calldata
+    && registration.payer === "sponsor" && registration.senderBefore === 0n && registration.senderAfter === 0n,
+    "Expected a finalized zero-PHRS registration with an exact FaucetSponsor debit");
+  assertRegistrationEvent(registration.receipt, wallet, target);
+  const activation = await verifyHostedActivation(client, funder, wallet, fundingHash, sweepHash);
+  requireThat(BigInt(activation.sweepReceipt.blockNumber) < registration.block.number
+    && BigInt(registration.transaction.nonce) === BigInt(activation.nonceAfterSweep),
+    "The return transfer must precede registration and use the preceding wallet nonce");
+  const path = proofPath("browser-warmup");
+  writeJson(path, {
+    status: "verified", mode: "hosted-warmup-registration", chainId: ATLANTIC_CHAIN_ID,
+    wallet, funder, target, payer: faucetSponsor, activation, registration,
+  });
+  console.log("Hosted FaucetSponsor registration " + registration.explorer + "\nEvidence " + path);
+}
+
 async function warmup() {
   const wallet = signer("ATLANTIC_A_KEY");
   const { publicClient: client } = await connectAtlantic();
@@ -534,8 +594,15 @@ async function warmup() {
 
 await run(async () => {
   const args = process.argv.slice(2);
+  if (args[0] === "--hosted-proof") {
+    const [, funding, sweep, register] = args;
+    requireThat(args.length === 4 && isHash(funding) && isHash(sweep) && isHash(register),
+      "Use --hosted-proof <activation grant hash> <return transfer hash> <registration hash>");
+    await hostedProof(funding, sweep, register);
+    return;
+  }
   requireThat(args.length <= 1 && (args.length === 0 || ["--pilot", "--warmup", "--faucet-register"].includes(args[0])),
-    "Use verify:atlantic with no arguments, --pilot, --warmup or --faucet-register");
+    "Use verify:atlantic with no arguments, --pilot, --warmup, --faucet-register or --hosted-proof");
   if (args[0] === "--warmup") await warmup();
   else if (args[0] === "--faucet-register") await faucetRegistration();
   else if (args[0] === "--pilot") await pilot();

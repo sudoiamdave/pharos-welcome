@@ -1,0 +1,99 @@
+{
+  "mode": "custom-sponsor-admission",
+  "status": "below-water-level",
+  "chainId": 688689,
+  "sponsor": "0x45fc05647810e97054a80b0d1f878d644b4ace08",
+  "fixture": "0xe82128e45d0550aa7bf78f61f0a5a9c8ad73b3e6",
+  "registry": "0x6971878d08a820dcd2ac83a879752788ade4f6c5",
+  "initial": {
+    "block": "0x20c91d4",
+    "lockedWei": "0",
+    "wallets": [
+      {
+        "role": "A",
+        "address": "0x22D6f8bC3fD4e4fe76778398D56754b25434829E",
+        "balanceWei": "19979000000000000",
+        "quota": [
+          0,
+          0,
+          "0",
+          "0",
+          false
+        ]
+      },
+      {
+        "role": "B",
+        "address": "0x055552A3CD1938c47a3A103d77e347127B978Af2",
+        "balanceWei": "19979000000000000",
+        "quota": [
+          0,
+          0,
+          "0",
+          "0",
+          false
+        ]
+      },
+      {
+        "role": "C",
+        "address": "0xfbb841babaB65878F8E786C2B03814cdc0246ca8",
+        "balanceWei": "19979000000000000",
+        "quota": [
+          0,
+          0,
+          "0",
+          "0",
+          false
+        ]
+      }
+    ]
+  },
+  "deposit": {
+    "hash": "0xb284dd110498ebf4a25add7553604f85deba1e511f6b07825c8a1d22249fd930",
+    "lockedWei": "1000000000000000",
+    "block": "34379058",
+    "explorer": "https://atlantic.pharosscan.xyz/tx/0xb284dd110498ebf4a25add7553604f85deba1e511f6b07825c8a1d22249fd930"
+  },
+  "grantA": {
+    "wallet": "0x22D6f8bC3fD4e4fe76778398D56754b25434829E",
+    "hash": "0xd1de5a90d216d4d95544e0aba4319330968ddab9db4a9a945badde94af27a430",
+    "block": "34379107",
+    "explorer": "https://atlantic.pharosscan.xyz/tx/0xd1de5a90d216d4d95544e0aba4319330968ddab9db4a9a945badde94af27a430"
+  },
+  "admission": {
+    "application": "record(0)",
+    "expectedPolicyApproval": true,
+    "rpcCode": -32600,
+    "protocolCode": 164,
+    "reason": "TX_SPONSOR_BELOW_WATER_LEVEL",
+    "attemptHash": "0x4edac1e77721aebd047754fba14af84750bd3f7c5e0021c3a6cf46cc4e2bf070",
+    "included": false,
+    "receipt": null
+  },
+  "after": {
+    "block": "34379626",
+    "balanceAWei": "19979000000000000",
+    "quotas": {
+      "A": {
+        "limit": 1,
+        "used": 0,
+        "allocationWei": "220000000000000",
+        "reservedWei": "220000000000000",
+        "enabled": true
+      },
+      "B": {
+        "limit": 0,
+        "used": 0,
+        "allocationWei": "0",
+        "reservedWei": "0",
+        "enabled": false
+      },
+      "C": {
+        "limit": 0,
+        "used": 0,
+        "allocationWei": "0",
+        "reservedWei": "0",
+        "enabled": false
+      }
+    }
+  }
+}
