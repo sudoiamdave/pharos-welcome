@@ -2,9 +2,11 @@
 
 ## Sequential Guide checks
 
-Playwright passed 26 tests. The new visitor journey at 320 px creates a fresh test wallet with an encrypted backup, then progresses through activation, on-chain registration, test submission, and receipt. API fixtures verify that the same new address signs the activation return and both native `0x53` envelopes. They exercise pending and failed receipts, a mismatched quote target, and exhausted test allowance. The recorded Atlantic run below provides chain evidence. [Browser test](e2e/wallet-flow.spec.ts)
+Playwright passed 26 tests. The new visitor journey at 320 px creates a fresh test wallet with an encrypted backup, then progresses through activation, on-chain registration, test submission, and receipt. API fixtures verify that the same new address signs the activation return and both native `0x53` envelopes. They exercise pending and failed receipts, a mismatched quote target, and exhausted test allowance. [Browser test](e2e/wallet-flow.spec.ts)
 
 Vitest passed 77 tests against an isolated MongoDB replica set. V8 reported 89.92% line coverage and 83.53% branch coverage across the measured library and server modules. Foundry passed all 18 contract tests. The production build, TypeScript check, and npm audit also passed.
+
+The production deployment of `bec4bfd` used the public Atlantic RPC. At 390 px, Chromium created wallet `0x92d0b33fb3F90483F8aE24cf0Fed7d789D9e0b76`, activated it, and returned the unused grant. The wallet held 0 PHRS after activation and after both sponsored actions. FaucetSponsor paid 0.000082473 PHRS for registration in block 34,440,281 and 0.000071622 PHRS for the test in block 34,440,303. The finalized wallet status showed one successful test and two remaining. [Vercel release](https://vercel.com/sudodave/pharos-welcome/GX3JyMtCJhPgzWipd8g7yZB9HUk9) · [Registration receipt](https://atlantic.pharosscan.xyz/tx/0xe2eef17da3ee1598603d40e52209b6e9045678b2aab73eb46fcd2ef9b4013497) · [Test receipt](https://atlantic.pharosscan.xyz/tx/0xd2d91d5c0e09b56bc6fa0e16338e3c454f703e0bd6f8766c91fd36b5cec38a43)
 
 ## Playground checks
 
