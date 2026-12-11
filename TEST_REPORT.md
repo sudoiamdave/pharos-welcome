@@ -8,9 +8,17 @@
 | `forge test` | 18 tests passed. The playground tests verify the registration gate, the per-wallet counter and event, and the revert on a fourth call. |
 | `npm run test:coverage` | 77 tests passed, with 89.92% line and 83.62% branch coverage for the SDK and server. Integration tests cover concurrent submissions, an expired allowance at broadcast, and a matching sender event for fee attribution. |
 | `npm run build` | Compiled the Next.js production build and passed TypeScript checking. |
-| `npm audit` | The advisory endpoint did not respond. |
+| `npm audit --audit-level=moderate` | Reported 0 vulnerabilities. |
+| `npm run verify:contracts` | Matched the finalized creation input and runtime bytecode of all four contracts, including SponsoredPlayground. [Deployment evidence](evidence/atlantic-deployments.json) |
 
-The playground deployment attempt timed out at the public Atlantic RPC chain ID check. It did not submit a creation transaction. The new public flow still needs a finalized deployment and sponsored test receipts. [Deployment steps](DEPLOYMENT.md#deploy-the-playground-companion)
+The deployment finalized at Atlantic block 34,404,837. The Vercel playground release became Ready on the existing production alias. The hosted browser smoke timed out while loading `/api/config` from the workspace. [Creation receipt](https://atlantic.pharosscan.xyz/tx/0x4debb44d065bbfb75b7331a8b8d40926e97491e7fa31755e517021732d23ebb9) · [Vercel deployment](DEPLOYMENT.md#vercel-hosting)
+
+The wallet from the earlier hosted registration signed two direct native `0x53` calls to `runTest()`. The proofs match each `TestRun` event to the original sender and verify its balance stayed at 0 PHRS. The exact FaucetSponsor registry debits matched both fees. [Reproduction command](DEPLOYMENT.md#deploy-the-playground-companion) · [Atlantic evidence](evidence/atlantic-playground.json)
+
+| Call | Finalized block | Verified fee | On-chain count |
+| --- | --- | --- | --- |
+| [First test](https://atlantic.pharosscan.xyz/tx/0x268ef800b014531c5b9695b2a5c9950698888b84073eb4021126f29e23e03f9d) | 34,406,356 | 0.000071622 PHRS paid by FaucetSponsor | 0 → 1 |
+| [Second test](https://atlantic.pharosscan.xyz/tx/0x67fa895a749bafdc5561264e99b1399395cd9b79be5b191ed589bb484bfc48b5) | 34,406,396 | 0.000054522 PHRS paid by FaucetSponsor | 1 → 2 |
 
 ## Public activation checks
 
@@ -91,7 +99,7 @@ An earlier coverage run timed out in the pending-queue fixture while the build c
 | Sponsor policy, onboarding action, boundary fixture | Implemented, tested, deployed and source-verified | Finalized deployment receipts and explorer records in [DEPLOYMENT.md](DEPLOYMENT.md). |
 | Native transaction signing, voucher, sponsor quote and submission | Implemented and tested. FaucetSponsor registration verified on Atlantic. | Public wire-format fixture, local API integration tests, and a finalized public registration. [Public browser evidence](evidence/atlantic-browser-public-warmup.json) |
 | Public FaucetSponsor activation and registration | Implemented, tested, deployed and verified on Atlantic | The public Guide activated a fresh wallet and registered it with 0 PHRS. Backend fixtures cover active funded wallets and competing requests. [Production browser proof](#production-browser-verification) |
-| Sponsored playground | Local contract and browser checks passed | Atlantic deployment and native `runTest()` receipts are pending. [Playground checks](#playground-checks) |
+| Sponsored playground | Deployed and verified on Atlantic. Local contract and browser checks passed. | Two finalized `runTest()` receipts matched FaucetSponsor settlement. The hosted browser smoke timed out on configuration loading. [Playground checks](#playground-checks) |
 | Scroll story and action navigation | Implemented and tested locally | Desktop motion, fallback stills, focus, drag and keyboard navigation checked in Chromium. |
 | Guide, Explore gallery, and receipt details | Implemented and tested | Chromium coverage includes keyboard navigation, reduced motion, mobile layout, and pending and failed receipts. |
 | MongoDB persistence | Implemented and verified on Atlas | Sign-in, session durability, topology validation, and multi-client reads. |

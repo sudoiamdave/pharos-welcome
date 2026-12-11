@@ -4,13 +4,14 @@ Use Atlantic testnet wallets under your control. The CLI defaults to the officia
 
 ## Confirmed Atlantic deployment
 
-| Contract | Source-verified address | Finalized deployment |
+| Contract | Address | Finalized deployment |
 | --- | --- | --- |
 | WelcomeSponsor | [`0x45fc05647810e97054a80b0d1f878d644b4ace08`](https://atlantic.pharosscan.xyz/address/0x45fc05647810e97054a80b0d1f878d644b4ace08) | [Block 34190545](https://atlantic.pharosscan.xyz/tx/0xacf232bffab9c72d8a2cd687663ed178f94f341a4e0d571db3bfb09394044e05) |
 | WelcomeOnboarding | [`0xcd898ad71787c932c1ebe00ed1d20de3eeae7aca`](https://atlantic.pharosscan.xyz/address/0xcd898ad71787c932c1ebe00ed1d20de3eeae7aca) | [Block 34190528](https://atlantic.pharosscan.xyz/tx/0x5bbb6a98e029bae26a305f2a58412f5f6526cf737a53c135225c9a8cf36371b0) |
 | BoundaryFixture | [`0xe82128e45d0550aa7bf78f61f0a5a9c8ad73b3e6`](https://atlantic.pharosscan.xyz/address/0xe82128e45d0550aa7bf78f61f0a5a9c8ad73b3e6) | [Block 34190537](https://atlantic.pharosscan.xyz/tx/0xb9c6c7a76704b904f56c26f9cccf16f056634485d7cb619ae98a857d4e1c9082) |
+| SponsoredPlayground | [`0xc711802d785cce0a0b8a5185a02579c5f2af2a67`](https://atlantic.pharosscan.xyz/address/0xc711802d785cce0a0b8a5185a02579c5f2af2a67) | [Block 34404837](https://atlantic.pharosscan.xyz/tx/0x4debb44d065bbfb75b7331a8b8d40926e97491e7fa31755e517021732d23ebb9) |
 
-The deployments finalized in ordinary transactions using the official public RPC. PharosScan's SocialScan command API accepted each contract's standard JSON source verification. The public bytecode check is reproducible with `forge build && npm run verify:contracts`. [Receipt and bytecode evidence](evidence/atlantic-deployments.json) · [SocialScan verification API](https://thehemera.gitbook.io/explorer-api/verify-smart-contract/verify-smart-contract/verify-with-socialscan-api)
+The deployments finalized in ordinary transactions using the official public RPC. `forge build && npm run verify:contracts` matched all four deployments to the source build. PharosScan published source for WelcomeSponsor, WelcomeOnboarding, and BoundaryFixture. The SponsoredPlayground source submission returned HTTP 403. [Receipt and bytecode evidence](evidence/atlantic-deployments.json) · [SocialScan verification API](https://thehemera.gitbook.io/explorer-api/verify-smart-contract/verify-smart-contract/verify-with-socialscan-api)
 
 ## Confirmed sponsor configuration
 
@@ -57,12 +58,15 @@ npm run deploy:atlantic -- --playground
 npm run verify:contracts
 ```
 
-The deploy command binds `SponsoredPlayground` to the manifest's `WelcomeOnboarding`, waits for finality, and adds `playground` and `transactions.playgroundDeploy` to the same manifest. The verifier compares the finalized creation input, including the onboarding constructor argument, and runtime bytecode against the Foundry build. For runtime bytecode, it masks compiler-declared immutable positions. The Atlantic playground deployment and test receipts are pending. [Deployment manifest](deployments/atlantic.json) · [Playground checks](TEST_REPORT.md#playground-checks)
+The deploy command binds `SponsoredPlayground` to the manifest's `WelcomeOnboarding`, waits for finality, and records `playground` and `transactions.playgroundDeploy` in the manifest. The verifier compares the finalized creation input, including the onboarding constructor argument, and runtime bytecode against the Foundry build. It masks compiler-declared immutable positions in the runtime comparison. [Deployment manifest](deployments/atlantic.json) · [Playground checks](TEST_REPORT.md#playground-checks)
 
-After a wallet registers and completes its first two test calls at 0 PHRS, use those three finalized hashes to reproduce fee attribution and the on-chain counter increments.
+The command below reproduces fee attribution and the `0 → 1 → 2` on-chain counter increments for the recorded zero-PHRS wallet. Substitute your own registration and first two test hashes when reproducing with a new wallet.
 
 ```sh
-npm run verify:atlantic -- --playground-proof "$REGISTRATION_HASH" "$FIRST_TEST_HASH" "$SECOND_TEST_HASH"
+ATLANTIC_EVIDENCE_DIR="$(mktemp -d)" npm run verify:atlantic -- --playground-proof \
+  0xaf29c6aa1879d3aefbc8ebf39dc32113b8a1d37896d837851bca701982a37ad2 \
+  0x268ef800b014531c5b9695b2a5c9950698888b84073eb4021126f29e23e03f9d \
+  0x67fa895a749bafdc5561264e99b1399395cd9b79be5b191ed589bb484bfc48b5
 ```
 
 ## FaucetSponsor onboarding warmup
@@ -139,6 +143,8 @@ npm run verify:atlantic -- --assigned-proof \
 The verifier reads finalized receipts, payer approvals, account balances, registry debits and historical policy quotas using only the public RPC. The funded WelcomeSponsor run in the CLI section covers a policy-sponsored revert and policy-sponsored B control. [Assigned-wallet results](TEST_REPORT.md#assigned-wallet-verification)
 
 ## Vercel hosting
+
+The playground release from commit `b3d3a70` became Ready in production as deployment `dpl_HxhrGfp2j2j2x2z72bQCMT23rYrS`. Vercel assigned the production alias `pharos-welcome.vercel.app`. The release discovers the deployed test contract through the published manifest. [Hosted Guide](https://pharos-welcome.vercel.app/demo) · [Vercel deployment](https://vercel.com/sudodave/pharos-welcome/HxhrGfp2j2j2x2z72bQCMT23rYrS)
 
 The earlier public registration deployment `dpl_FPSBgDZLpRyT1LrArjLGsuX5ceXz` from commit `4b25405` became Ready at `https://pharos-welcome.vercel.app`. The hosted Guide accepted an activation request with an empty JSON body and completed a zero-PHRS FaucetSponsor registration. [Hosted demo](https://pharos-welcome.vercel.app/demo) · [Browser and Atlantic evidence](evidence/atlantic-browser-public-warmup.json)
 
