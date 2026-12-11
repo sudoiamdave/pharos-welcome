@@ -185,10 +185,12 @@ export function OnboardingGuide({ check, connect, explorer }: {
   const warmup = config?.sponsorshipMode === "faucet-warmup";
   const showPlayground = warmup && !!config.playground;
   const [receiptSelection, setReceiptSelection] = useState<{ hash: TransactionRecord["hash"]; wallet: typeof wallet }>();
-  const connected = wallet?.kind === "local";
-  const canSign = connected && !!config?.configured && !readError;
+  const connected = !!wallet;
+  const signingWallet = wallet?.kind === "local";
+  const canSign = signingWallet && !!config?.configured && !readError;
   const prepared = !!status?.active && status.limit > 0 && (!status.activation || status.activation.phase === "complete");
   const canUseActions = canSign && !!status?.configured && prepared && status.eligibility === "eligible" && !busy && !inFlight;
+  const registrationNeedsActivation = warmup && canSign && status?.eligibility === "activation-required";
   const registerAction = status?.actions.find((entry) => entry.id === "register");
   const claimAction = status?.actions.find((entry) => entry.id === "claimBadge");
   const registration = history.find((record) => record.action === "register");
@@ -200,7 +202,7 @@ export function OnboardingGuide({ check, connect, explorer }: {
   const verified = paidBySponsor(activeReceipt, status);
   const registrationPending = activeReceipt?.action === "register" && activeReceipt.status === "pending";
   const testNext = showPlayground && status?.registered && !!status.playground?.remaining && !inFlight && testRun?.status !== "confirmed";
-  const current: OnboardingStep = !connected ? "connect" : !prepared ? "prepare"
+  const current: OnboardingStep = !connected ? "connect" : !signingWallet ? "register" : !prepared ? "prepare"
     : testNext ? "test" : status.registered || registrationPending ? "verify" : "register";
   const completed: Record<OnboardingStep, boolean> = {
     connect: connected,
@@ -225,7 +227,7 @@ export function OnboardingGuide({ check, connect, explorer }: {
             <li key={id}>
               <button type="button" aria-current={id === current ? "step" : undefined} data-complete={completed[id]} onClick={() => focusGuideStep(id)}>
                 <span className="step-marker" aria-hidden="true">{completed[id] ? <Check size={15} /> : index + 1}</span>
-                <span>{label}</span>
+                <span>{id === "connect" && connected ? "Connected" : label}</span>
                 {completed[id] && <span className="visually-hidden">, complete</span>}
               </button>
             </li>
@@ -241,15 +243,16 @@ export function OnboardingGuide({ check, connect, explorer }: {
       {error && <p className="notice notice-error guide-notice" role="alert"><CircleAlert size={17} aria-hidden="true" /> {error}</p>}
       <div className="guide-layout">
         <div className="panel guide-steps">
-          <GuideStep id="connect" title="Connect" current={current === "connect"}>
+          <GuideStep id="connect" title={connected ? "Connected" : "Connect"} current={current === "connect"}>
             {connected ? (
-              <p><span className="step-completion"><Check size={17} aria-hidden="true" /> Test wallet connected</span></p>
+              <>
+                <p className="step-completion" role="status"><Check size={17} aria-hidden="true" /> {signingWallet ? "Atlantic signing wallet" : "Wallet extension · View only"}</p>
+                {wrongNetwork && <p>Switch your extension to Atlantic Testnet to view its balance and activity.</p>}
+              </>
             ) : (
               <>
-                <p>{wrongNetwork ? "Switch your browser wallet to Atlantic Testnet to view its balance and activity."
-                  : wallet ? "Your browser wallet is connected in view-only mode. Use a dedicated test wallet to sign actions."
-                    : "Create a test wallet or open a saved encrypted backup."}</p>
-                <button className="button button-primary" type="button" onClick={connect}>{wallet ? "Connect test wallet" : "Connect wallet"} <ArrowRight size={17} aria-hidden="true" /></button>
+                <p>Create a test wallet or open a saved encrypted backup.</p>
+                <button className="button button-primary" type="button" onClick={connect}>Connect wallet <ArrowRight size={17} aria-hidden="true" /></button>
               </>
             )}
           </GuideStep>
@@ -258,15 +261,28 @@ export function OnboardingGuide({ check, connect, explorer }: {
           </GuideStep>
           <GuideStep id="register" title="Register" current={current === "register"}>
             <p>Sign a transaction to register your wallet on Atlantic. The sponsor pays the fee for eligible actions.</p>
-            {warmup && !status?.registered && registerAction?.eligible && status?.balanceWei && status.balanceWei !== "0" && (
+            {warmup && canUseActions && !status?.registered && registerAction?.eligible && status?.balanceWei && status.balanceWei !== "0" && (
               <p>If Atlantic includes a transaction after sponsorship is declined, your wallet may pay the fee.</p>
             )}
-            {status?.registered ? (
-              <p className="step-completion"><Check size={17} aria-hidden="true" /> Wallet registered</p>
-            ) : (
-              <button type="button" className="button button-primary" disabled={!canUseActions || !registerAction?.eligible} onClick={() => void check.sponsor("register")}>
-                Sign and register <ArrowRight size={16} aria-hidden="true" />
-              </button>
+            {status?.registered && <p className="step-completion"><Check size={17} aria-hidden="true" /> Wallet registered</p>}
+            {connected && !signingWallet && (
+              <div className="context-block">
+                <p>Create or unlock an Atlantic test wallet to sign sponsored transactions.</p>
+                <button type="button" className="button button-primary" onClick={connect}>
+                  Use a signing wallet <ArrowRight size={16} aria-hidden="true" />
+                </button>
+              </div>
+            )}
+            {(!connected || signingWallet) && !status?.registered && (
+              registrationNeedsActivation ? (
+                <button type="button" className="button button-primary" onClick={() => focusGuideStep("prepare")}>
+                  Continue to activation <ArrowRight size={16} aria-hidden="true" />
+                </button>
+              ) : (
+                <button type="button" className="button button-primary" disabled={!canUseActions || !registerAction?.eligible} onClick={() => void check.sponsor("register")}>
+                  Sign and register <ArrowRight size={16} aria-hidden="true" />
+                </button>
+              )
             )}
             {status?.eligibility === "eligible" && !status.registered && registerAction?.reason && (
               <p className="inline-feedback">{registerAction.reason}</p>

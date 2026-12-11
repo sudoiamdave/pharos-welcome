@@ -4,7 +4,7 @@ Open Pharos Welcome and select **Demo** in the header. **First actions** opens s
 
 | Step | What to do | What to verify |
 | --- | --- | --- |
-| Connect | In the Guide, create a browser test wallet or unlock an encrypted Ethereum JSON keystore for Atlantic. | The app displays your address, network, PHRS balance, and activation status. |
+| Connect | In the Guide, create a browser test wallet or unlock an encrypted Ethereum JSON keystore for Atlantic. If you connected a wallet extension to check its balance, choose **Use a signing wallet** in Register. | The Guide shows **Connected** and identifies the type of wallet. |
 | Prepare | If your wallet is fresh, select **Request activation**. After the grant confirms, select **Sign activation transfer** to return the unused PHRS. An already-active wallet goes straight to registration. | After the return, a fresh wallet is active with 0 PHRS. Already-active wallets can proceed at their current balance. |
 | Register | Select **Sign and register**. Open **View registration receipt** to follow the pending transaction. | The app shows the submitted hash and waits for a finalized receipt. Reconnect the same wallet to recover its pending record. |
 | Test contract | After registration confirms, select **Sign and run test** to call `runTest()`. Use **View test receipt** to follow the transaction. | The counter increases only after a successful test. After **3 of 3 successful tests**, the Guide disables the action. |

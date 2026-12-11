@@ -20,6 +20,7 @@ export function WalletSummary({ check, horizontal = false }: { check: ReturnType
   const [feedback, setFeedback] = useState("");
   const { status, wrongNetwork, readError } = check;
   const warmup = status?.sponsorshipMode === "faucet-warmup";
+  const registrationLocked = warmup && status.eligibility === "activation-required" && status.limit === 0;
 
   async function copyAddress() {
     if (!wallet) return;
@@ -66,7 +67,11 @@ export function WalletSummary({ check, horizontal = false }: { check: ReturnType
         </div>
         <div>
           <dt>{warmup ? "Registrations remaining" : "Allowance remaining"}</dt>
-          <dd>{status && !readError && status.configured ? <span className="wallet-number">{status.remaining} <span>of {status.limit} {warmup ? "registrations" : "actions"}</span></span> : "—"}</dd>
+          <dd>{status && !readError && status.configured ? (
+            registrationLocked ? "Available after activation" : (
+              <span className="wallet-number">{status.remaining} <span>of {status.limit} {warmup ? "registrations" : "actions"}</span></span>
+            )
+          ) : "—"}</dd>
         </div>
       </dl>
       {wallet && (

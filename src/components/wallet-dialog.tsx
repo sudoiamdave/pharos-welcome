@@ -33,9 +33,15 @@ function downloadKeyfile(json: string, address: string) {
   window.setTimeout(() => URL.revokeObjectURL(url), 5_000);
 }
 
-export function WalletDialog({ open, onClose }: { open: boolean; onClose(): void }) {
+export function WalletDialog({ open, onClose, onConnected, signingOnly = false }: {
+  open: boolean;
+  onClose(): void;
+  onConnected?(): void;
+  signingOnly?: boolean;
+}) {
   const dialog = useRef<HTMLDialogElement>(null);
   const operation = useRef(0);
+  const connectedOnClose = useRef(false);
   const { connectLocal, connectBrowser } = useWallet();
   const [mode, setMode] = useState<Mode>("menu");
   const [password, setPassword] = useState("");
@@ -60,10 +66,17 @@ export function WalletDialog({ open, onClose }: { open: boolean; onClose(): void
     setBusy(false);
   };
 
-  const close = () => {
+  const close = (connected = false) => {
+    connectedOnClose.current = connected;
     reset();
     onClose();
   };
+
+  function handleClose() {
+    if (!connectedOnClose.current) return;
+    connectedOnClose.current = false;
+    onConnected?.();
+  }
 
   const choose = (next: Mode) => {
     reset();
@@ -109,7 +122,7 @@ export function WalletDialog({ open, onClose }: { open: boolean; onClose(): void
       const signer = privateKeyToAccount(privateKey);
       if (backup) downloadKeyfile(backup, signer.address);
       connectLocal(signer);
-      close();
+      close(true);
     } catch {
       if (current !== operation.current) return;
       setError(mode === "keyfile" ? "The keyfile could not be opened. Check its format and password." : "The wallet could not be created. Try again.");
@@ -124,7 +137,7 @@ export function WalletDialog({ open, onClose }: { open: boolean; onClose(): void
     setError("");
     try {
       await connectBrowser();
-      if (current === operation.current) close();
+      if (current === operation.current) close(true);
     } catch (cause) {
       if (current === operation.current) setError(cause instanceof Error && cause.message.includes("extension")
         ? cause.message
@@ -136,14 +149,14 @@ export function WalletDialog({ open, onClose }: { open: boolean; onClose(): void
 
   const title = mode === "create" ? "Create test wallet" : mode === "keyfile" ? "Use saved test wallet" : "Connect your wallet";
   return (
-    <dialog ref={dialog} className="wallet-dialog" aria-labelledby="wallet-dialog-title" onCancel={(event) => { event.preventDefault(); close(); }}>
+    <dialog ref={dialog} className="wallet-dialog" aria-labelledby="wallet-dialog-title" onClose={handleClose} onCancel={(event) => { event.preventDefault(); close(); }}>
       <div className="dialog-head">
         {mode !== "menu" && (
           <button className="icon-button" type="button" aria-label="Back to wallet options" onClick={() => choose("menu")}>
             <ArrowLeft size={18} aria-hidden="true" />
           </button>
         )}
-        <button className="icon-button close-dialog" type="button" aria-label="Close wallet menu" onClick={close}>
+        <button className="icon-button close-dialog" type="button" aria-label="Close wallet menu" onClick={() => close()}>
           <X size={19} aria-hidden="true" />
         </button>
       </div>
@@ -162,11 +175,11 @@ export function WalletDialog({ open, onClose }: { open: boolean; onClose(): void
               <span><strong>Use saved test wallet</strong><small>Open an encrypted keyfile with its password.</small></span>
               <ArrowUpRight size={16} aria-hidden="true" />
             </button>
-            <button type="button" onClick={viewBrowser} disabled={busy}>
+            {!signingOnly && <button type="button" onClick={viewBrowser} disabled={busy}>
               <span className="action-icon"><WalletCards size={19} aria-hidden="true" /></span>
               <span><strong>View a browser wallet</strong><small>Check a wallet extension’s balance and activity in view-only mode.</small></span>
               <ArrowUpRight size={16} aria-hidden="true" />
-            </button>
+            </button>}
           </div>
         </>
       ) : (

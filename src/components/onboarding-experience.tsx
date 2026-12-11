@@ -78,7 +78,7 @@ function Demo({ check, connect, explorer, proof, showPlayground }: {
 }
 
 export function OnboardingExperience({ proof }: { proof?: ReactNode }) {
-  const { config } = useWallet();
+  const { config, wallet } = useWallet();
   const [connectOpen, setConnectOpen] = useState(false);
   const check = useOnboarding();
   const explorer = config?.explorerUrl ?? ATLANTIC_EXPLORER;
@@ -86,7 +86,12 @@ export function OnboardingExperience({ proof }: { proof?: ReactNode }) {
   return (
     <>
       <Demo check={check} connect={() => setConnectOpen(true)} explorer={explorer} proof={proof} showPlayground={showPlayground} />
-      <WalletDialog open={connectOpen} onClose={() => setConnectOpen(false)} />
+      <WalletDialog
+        open={connectOpen}
+        onClose={() => setConnectOpen(false)}
+        onConnected={() => focusGuideStep("connect")}
+        signingOnly={wallet?.kind === "browser"}
+      />
     </>
   );
 }

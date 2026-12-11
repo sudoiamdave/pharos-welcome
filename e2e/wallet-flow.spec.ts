@@ -330,7 +330,7 @@ for (const { name, warmup, invite } of [
   await page.route("**/api/wallet?**", (route) => route.fulfill({ json: {
     ...fixture.status,
     sponsorshipMode: config.sponsorshipMode,
-    limit: warmup ? 1 : fixture.status.limit,
+    limit: warmup ? Number(stage === "enrolled") : fixture.status.limit,
     remaining: stage === "enrolled" ? (warmup ? 1 : fixture.status.remaining) : 0,
     active: stage !== "fresh",
     balanceWei: stage === "funded" ? funding.toString() : "0",
@@ -361,7 +361,14 @@ for (const { name, warmup, invite } of [
   const activation = page.getByRole("button", { name: "Request activation" });
   if (invite) await page.getByLabel("Invite code").fill(invite);
   await expect(activation).toBeEnabled({ timeout: 8_000 });
-  if (!invite) await expect(page.getByLabel("Invite code")).toHaveCount(0);
+  if (!invite) {
+    await expect(page.getByLabel("Invite code")).toHaveCount(0);
+    await expect(page.getByRole("heading", { name: "Connected", exact: true })).toBeVisible();
+    await expect(page.getByRole("region", { name: "Your wallet" })).toContainText("Available after activation");
+    await expect(page.getByRole("button", { name: "Sign and register" })).toHaveCount(0);
+    await page.getByRole("button", { name: "Continue to activation" }).click();
+    await expect(page.getByRole("heading", { name: "Prepare", exact: true })).toBeFocused();
+  }
   await activation.click();
   await expect(page.getByText("0.01 PHRS", { exact: true })).toBeVisible();
   await page.getByRole("button", { name: "Sign activation transfer" }).click();
@@ -419,8 +426,10 @@ test("leaving the Guide cancels a registration that is still waiting for a quote
   expect(await attemptedBroadcast).toBeUndefined();
 });
 
-test("checks the extension network before reading wallet state", async ({ page }) => {
+test("marks an extension connected and offers a signing wallet for public registration", async ({ page }) => {
   const fixture = makeFixture();
+  const extension = privateKeyToAccount(generatePrivateKey()).address;
+  const config = { ...fixture.config, sponsorshipMode: "faucet-warmup", sponsorshipPayer: FAUCET_SPONSOR };
   let walletReads = 0;
 
   await page.addInitScript(({ address, targetChain }) => {
@@ -436,12 +445,18 @@ test("checks the extension network before reading wallet state", async ({ page }
         }
       },
     } });
-  }, { address: fixture.address, targetChain: numberToHex(chainId) });
+  }, { address: extension, targetChain: numberToHex(chainId) });
 
-  await page.route("**/api/config", (route) => route.fulfill({ json: fixture.config }));
+  await page.route("**/api/config", (route) => route.fulfill({ json: config }));
   await page.route("**/api/wallet?**", (route) => {
     walletReads++;
-    return route.fulfill({ json: fixture.status });
+    const address = new URL(route.request().url()).searchParams.get("address");
+    const active = address === fixture.address;
+    return route.fulfill({ json: {
+      ...fixture.status, address, sponsorshipMode: config.sponsorshipMode, active,
+      eligibility: active ? "eligible" : "activation-required", limit: Number(active), remaining: Number(active),
+      actions: [{ id: "register", eligible: active }],
+    } });
   });
   await page.goto("/", { waitUntil: "domcontentloaded" });
   await page.getByRole("button", { name: "Connect wallet", exact: true }).first().click();
@@ -450,8 +465,38 @@ test("checks the extension network before reading wallet state", async ({ page }
   expect(walletReads).toBe(0);
   await page.getByRole("button", { name: "Switch to Atlantic" }).click();
   await expect(page.getByText("0 PHRS", { exact: true })).toBeVisible();
+  await page.setViewportSize({ width: 320, height: 780 });
   await page.getByRole("link", { name: "Continue onboarding", exact: true }).click();
-  await expect(page.getByRole("button", { name: "Sign and register" })).toBeDisabled();
+  const connection = page.getByRole("region", { name: "Connected", exact: true });
+  await expect(connection).toContainText("Wallet extension · View only");
+  const connectedStep = page.getByRole("navigation", { name: "Onboarding steps" }).getByRole("button", { name: /Connected/ });
+  await expect(connectedStep).toHaveAttribute("data-complete", "true");
+  expect(await connectedStep.evaluate(async (button) => {
+    await document.fonts.ready;
+    const { left, right } = button.getBoundingClientRect();
+    return Array.from(button.querySelectorAll(":scope > span:not(.visually-hidden)")).every((part) => {
+      const bounds = part.getBoundingClientRect();
+      return bounds.left >= left && bounds.right <= right;
+    });
+  })).toBe(true);
+  await expect(page.getByRole("region", { name: "Your wallet" })).toContainText("Available after activation");
+  expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(320);
+  await expect(page.getByRole("button", { name: "Sign and register" })).toHaveCount(0);
+  await page.getByRole("button", { name: "Use a signing wallet" }).click();
+  const options = page.getByRole("dialog", { name: "Connect your wallet" });
+  await expect(options.getByRole("button", { name: /Create test wallet/ })).toBeVisible();
+  await expect(options.getByRole("button", { name: /View a browser wallet/ })).toHaveCount(0);
+  await options.getByRole("button", { name: /Use saved test wallet/ }).click();
+  const keyfile = page.getByRole("dialog", { name: "Use saved test wallet" });
+  const json = await encryptKeystoreJson({ address: fixture.address, privateKey: fixture.privateKey }, password, {
+    scrypt: { N: 1024, r: 8, p: 1 },
+  });
+  await keyfile.getByLabel("Encrypted JSON keyfile").setInputFiles({ name: "test-wallet.json", mimeType: "application/json", buffer: Buffer.from(json) });
+  await keyfile.getByLabel("Keyfile password").fill(password);
+  await keyfile.getByRole("button", { name: "Connect testnet wallet" }).click();
+  await expect(connection).toContainText("Atlantic signing wallet");
+  await expect(connection.getByRole("heading")).toBeFocused();
+  await expect(page.getByRole("button", { name: "Sign and register" })).toBeEnabled();
 });
 
 test("reconnecting restores a pending registration and keeps a failed receipt out of success", async ({ page }) => {

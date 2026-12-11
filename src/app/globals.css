@@ -188,7 +188,7 @@ dt, dd { margin: 0; }
 .explore-loading { margin-top: 18px; padding: 20px; color: var(--muted); }
 .step-nav { margin-block: 18px; }
 .step-nav ol { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 8px; margin: 0; padding: 0; list-style: none; }
-.step-nav button { display: flex; align-items: center; gap: 10px; min-width: 0; min-height: 49px; width: 100%; padding: 6px 10px; border: 1px solid var(--line); border-radius: 6px; background: var(--surface); color: var(--muted); cursor: pointer; font-size: .9rem; font-weight: 620; }
+.step-nav button { display: flex; flex-wrap: wrap; align-items: center; gap: 10px; min-width: 0; min-height: 49px; width: 100%; padding: 6px 10px; border: 1px solid var(--line); border-radius: 6px; background: var(--surface); color: var(--muted); cursor: pointer; font-size: .9rem; font-weight: 620; }
 .step-nav button:hover { background: var(--sand); color: var(--ink); }
 .step-nav [aria-current="step"] { background: var(--sand); border-color: var(--teal); color: var(--ink); }
 .step-marker { display: inline-grid; flex: none; place-items: center; width: 25px; height: 25px; border: 1px solid var(--line); border-radius: 50%; font: .78rem/1 var(--mono); }
@@ -375,7 +375,7 @@ input::file-selector-button { margin-right: 7px; padding: 4px 7px; border: 0; bo
   .primary-nav a, .console-link { padding-inline: 7px; font-size: .8rem; }
   .console-link span { display: none; }
   .step-nav ol { gap: 5px; }
-  .step-nav button { justify-content: center; gap: 4px; padding-inline: 3px; font-size: .75rem; }
+  .step-nav button { flex-flow: column nowrap; justify-content: center; gap: 4px; padding-inline: 3px; font-size: .75rem; }
   .step-marker { width: 17px; height: 17px; font-size: .675rem; }
   .step-marker svg { width: 12px; }
   .field-row { flex-wrap: wrap; }
