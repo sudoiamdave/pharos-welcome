@@ -93,16 +93,16 @@ The first 0.001 PHRS deposit and Account A's one-attempt grant finalized. The li
 
 ### Verify a hosted registration
 
-The command below verifies the historical invite-only browser run. Pass the finalized activation grant, balance return, and registration hashes in that order. Use the deployment manifest for the app that issued the grant.
+The command below verifies the public browser run. Pass the finalized activation grant, balance return, and registration hashes in that order. Use the deployment manifest for the app that issued the grant.
 
 ```sh
-npm run verify:atlantic -- --hosted-proof \
-  0x41762cd490650c8c50c4948e2e0faac79e28f5ea3ba16335a75756967d83b410 \
-  0xf01d9f303cc1b80554fc04627ece89db5a2f0b7da31e8439900e70db04e4aacb \
-  0xa342367d6173948ce65eb9713fe8184dfdee2e1251f8bf0ff4b975b57509c0bb
+ATLANTIC_EVIDENCE_DIR="$(mktemp -d)" npm run verify:atlantic -- --hosted-proof \
+  0xe58f82a9b870a263e60fc017936ef79da64bf7a84313cce2d37d4cd0c6fb80d2 \
+  0x625d84f2263a27832e54dc09cdc36cf2ede3b38960b3f8183365cb2f76e64889 \
+  0xaf29c6aa1879d3aefbc8ebf39dc32113b8a1d37896d837851bca701982a37ad2
 ```
 
-The verifier uses public RPC reads to check the grant and return transfers, historical wallet balances and nonces, matching approval and registration events, and the exact FaucetSponsor registry debit. It writes `evidence/atlantic-browser-warmup.json` by default. Set `ATLANTIC_EVIDENCE_DIR` to save a reproduction separately. [Hosted receipts and verifier output](TEST_REPORT.md#production-browser-verification)
+The verifier uses public RPC reads to check the grant and return transfers, historical wallet balances and nonces, matching approval and registration events, and the exact FaucetSponsor registry debit. The command saves the result outside the repository. [Hosted receipts and verifier output](TEST_REPORT.md#production-browser-verification)
 
 ### Verify the assigned-wallet receipts
 
@@ -118,6 +118,8 @@ npm run verify:atlantic -- --assigned-proof \
 The verifier reads finalized receipts, payer approvals, account balances, registry debits and historical policy quotas using only the public RPC. The funded WelcomeSponsor run in the CLI section covers a policy-sponsored revert and policy-sponsored B control. [Assigned-wallet results](TEST_REPORT.md#assigned-wallet-verification)
 
 ## Vercel hosting
+
+The public production deployment `dpl_FPSBgDZLpRyT1LrArjLGsuX5ceXz` from commit `4b25405` became Ready at `https://pharos-welcome.vercel.app`. The hosted Guide accepted an activation request with an empty JSON body and completed a zero-PHRS FaucetSponsor registration. [Hosted demo](https://pharos-welcome.vercel.app/demo) · [Browser and Atlantic evidence](evidence/atlantic-browser-public-warmup.json)
 
 The invite-only production deployment `dpl_GiA1PV1eRr8R2qHjGP61tFgr51YS` from commit `75d5965` was Ready. The public origin is `https://pharos-welcome.vercel.app`. The landing page, judge demo, and sponsor console each returned HTTP 200. The Atlas-backed app reported `configured: true` and used the public Atlantic RPC. [Hosted app](https://pharos-welcome.vercel.app) · [Judge demo](https://pharos-welcome.vercel.app/demo) · [Hosted configuration](https://pharos-welcome.vercel.app/api/config)
 

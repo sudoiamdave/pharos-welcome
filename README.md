@@ -8,7 +8,7 @@ Pharos Welcome lets a dApp sponsor a new user's first actions on Pharos Atlantic
 
 Connect an Atlantic test wallet in the Guide for public FaucetSponsor registration. An active, unregistered wallet can proceed at its current PHRS balance. A fresh wallet can request a grant while the operator has funds available, then sign a transfer to return the unused PHRS. The Guide shows the sponsor, available actions, and actual fee payer. [Pharos Welcome](https://pharos-welcome.vercel.app) · [Judge demo](https://pharos-welcome.vercel.app/demo)
 
-In the earlier invite-only release, a fresh wallet received a grant, returned the unused PHRS, and registered through the hosted Guide with 0 PHRS before and after its native `0x53` transaction. FaucetSponsor paid 0.000082473 PHRS. [Finalized registration](https://atlantic.pharosscan.xyz/tx/0xa342367d6173948ce65eb9713fe8184dfdee2e1251f8bf0ff4b975b57509c0bb) · [Invited browser evidence](evidence/atlantic-browser-warmup.json)
+In the public release, a fresh wallet requested activation without an invite, returned the unused grant, and held 0 PHRS before and after its native `0x53` registration. FaucetSponsor paid 0.000082473 PHRS. [Finalized registration](https://atlantic.pharosscan.xyz/tx/0xaf29c6aa1879d3aefbc8ebf39dc32113b8a1d37896d837851bca701982a37ad2) · [Public browser evidence](evidence/atlantic-browser-public-warmup.json)
 
 The funded WelcomeSponsor pilot and its native policy receipts are pending. [Live verification status](TEST_REPORT.md#feature-status)
 
