@@ -1,18 +1,19 @@
 import type { ObjectId } from "mongodb";
 import { encodeFunctionData, isAddressEqual, keccak256, type Address, type Hex } from "viem";
-import { sponsorAbi } from "../lib/contracts";
+import { onboardingAbi, sponsorAbi } from "../lib/contracts";
 import type { ActivationState } from "../lib/model";
 import { ATLANTIC_CHAIN_ID } from "../lib/network";
 import { buildSweep, verifySweep } from "./activation-quote";
 import { checkChain, exists, finalizedBlock, quota, rawReceipt, rawTransaction, submission, tag, type Runtime } from "./chain";
 import type { Database } from "./db";
+import { faucetAvailable } from "./faucet-sponsor";
 import { ApiError } from "./http";
 import { hashText } from "./session";
 import { sponsorAvailable } from "./sponsor-pool";
 import type { SyncLease } from "./sync-lease";
 
 type Sweep = NonNullable<ActivationState["sweep"]>;
-type Purpose = "fund" | "enroll";
+type Purpose = "fund" | "warmup-fund" | "enroll";
 type Enrollment = {
   network: string; wallet: Address; invite: string; funded: number; grant: string; sweep: string | null;
   sweep_hash: Hex | null; sweep_raw: Hex | null; completed: number;
@@ -22,15 +23,18 @@ type OperatorOperation = {
 };
 const transferGas = 21_000n;
 
-function validateGrant(grant: bigint, price: bigint | null) {
+function validateGrant(grant: bigint, price: bigint | null): asserts price is bigint {
   if (!price || price <= 0n) throw new ApiError(503, "fee_unavailable", "Atlantic did not report a base fee.");
   if (grant <= transferGas * price || grant > 10_000_000_000_000_000n) {
     throw new ApiError(503, "invalid_grant", "The activation grant must cover the return transfer and fit within 0.01 PHRS.");
   }
 }
 
+const enrollmentNetwork = ({ config }: Runtime) => config.faucetWarmup ? `${config.network}:faucet-warmup` : config.network;
+const fundingPurpose = ({ config }: Runtime): Purpose => config.faucetWarmup ? "warmup-fund" : "fund";
+
 function load(db: Database, chain: Runtime, wallet: Address) {
-  return db.collection<Enrollment>("enrollment").findOne({ network: chain.config.network, wallet });
+  return db.collection<Enrollment>("enrollment").findOne({ network: enrollmentNetwork(chain), wallet });
 }
 
 function operation(db: Database, chain: Runtime, wallet: Address, purpose: Purpose) {
@@ -67,8 +71,9 @@ async function prepareOperation(db: Database, chain: Runtime, lease: SyncLease, 
   ]);
   const price = block.baseFeePerGas;
   if (!price || price <= 0n) throw new ApiError(503, "fee_unavailable", "Atlantic did not report a base fee.");
-  if (purpose === "fund") validateGrant(grant, price);
-  const transfer = purpose === "fund" ? { to: wallet, gas: transferGas, value: grant } : {
+  if (purpose !== "enroll") validateGrant(grant, price);
+  if (purpose === "warmup-fund") await checkWarmupFunding(chain, signer.address, grant, price);
+  const transfer = purpose !== "enroll" ? { to: wallet, gas: transferGas, value: grant } : {
     to: chain.config.sponsor, gas: 250_000n, value: 0n,
     data: encodeFunctionData({ abi: sponsorAbi, functionName: "enrollDemo", args: [wallet] }),
   };
@@ -91,11 +96,66 @@ async function prepareOperation(db: Database, chain: Runtime, lease: SyncLease, 
   return stored;
 }
 
+async function checkWarmupFunding(chain: Runtime, operator: Address, grant: bigint, fee: bigint) {
+  if (await chain.client.getBalance({ address: operator }) < grant + 2n * transferGas * fee) {
+    throw new ApiError(503, "activation_funds", "The demo operator needs PHRS for the activation grant.");
+  }
+}
+
+async function reserveEnrollment(db: Database, row: Enrollment, ceiling?: bigint) {
+  const { network, wallet, invite } = row;
+  const enrollments = db.collection<Enrollment>("enrollment");
+  await db.transaction(`enrollment:${network}`, async (session) => {
+    if (await enrollments.findOne({ network, wallet }, { session })) return;
+    // Completions during a policy read still count against its earlier budget observation.
+    if (ceiling !== undefined) {
+      const reserved = await enrollments.countDocuments({ network, completed: { $in: [0, 1] } }, { session });
+      if (BigInt(reserved) >= ceiling) {
+        throw new ApiError(409, "demo_capacity", "The demo sponsor has no available enrollment slots.");
+      }
+    }
+    if (await enrollments.findOne({ network, invite }, { session })) {
+      throw new ApiError(409, "invite_used", "This invite already belongs to another wallet.");
+    }
+    await enrollments.insertOne(row, { session });
+  });
+}
+
+function enrollmentRow(chain: Runtime, wallet: Address, invite: string, active: boolean): Enrollment {
+  return {
+    network: enrollmentNetwork(chain), wallet, invite: hashText(invite),
+    funded: Number(!active), grant: String(active ? 0n : chain.config.grant), sweep: null,
+    sweep_hash: null, sweep_raw: null, completed: Number(active && chain.config.faucetWarmup === true),
+  };
+}
+
+async function enrollWarmup(db: Database, chain: Runtime, wallet: Address, invite: string, operator: Address): Promise<ActivationState> {
+  const head = await chain.client.getBlock({ blockTag: "latest" });
+  const [active, balance, code, registered, ready] = await Promise.all([
+    exists(chain, wallet, tag(head.number)), chain.client.getBalance({ address: wallet, blockNumber: head.number }),
+    chain.client.getCode({ address: wallet }),
+    chain.client.readContract({ address: chain.config.onboarding, abi: onboardingAbi, functionName: "registered",
+      args: [wallet], blockNumber: head.number }),
+    faucetAvailable(chain, head),
+  ]);
+  if (code && code !== "0x") throw new ApiError(400, "unsupported_wallet", "Use a dedicated Atlantic signing wallet.");
+  if (registered || balance !== 0n) throw new ApiError(409, "warmup_ineligible", "Use an unregistered wallet with 0 PHRS for the warmup.");
+  if (!ready) throw new ApiError(409, "sponsor_unavailable", "FaucetSponsor is unavailable. Your invite can be used when sponsorship resumes.");
+  if (!active) {
+    const price = head.baseFeePerGas;
+    validateGrant(chain.config.grant, price);
+    await checkWarmupFunding(chain, operator, chain.config.grant, price);
+  }
+  await reserveEnrollment(db, enrollmentRow(chain, wallet, invite, active));
+  return { phase: active ? "complete" : "funding" };
+}
+
 export async function enroll(db: Database, chain: Runtime, wallet: Address, invite: string): Promise<ActivationState> {
-  const network = chain.config.network;
+  const network = enrollmentNetwork(chain);
   if (await load(db, chain, wallet)) return { phase: "enrolling" };
   if (!chain.config.invites.includes(invite)) throw new ApiError(403, "invalid_invite", "Enter a valid demo invite.");
-  await operatorWallet(chain);
+  const operator = await operatorWallet(chain);
+  if (chain.config.faucetWarmup) return enrollWarmup(db, chain, wallet, invite, operator.address);
   const enrollments = db.collection<Enrollment>("enrollment");
   const completed = await enrollments.countDocuments({ network, completed: 1 });
   const head = await chain.client.getBlock({ blockTag: "latest" });
@@ -116,22 +176,7 @@ export async function enroll(db: Database, chain: Runtime, wallet: Address, invi
   const slots = perWallet > 0n && budget >= allocated ? (budget - allocated) / perWallet : 0n;
   const ceiling = slots + BigInt(completed);
   const phase = isActive ? "enrolling" : "funding";
-  // Completions that occur while reading the chain still count against the old budget observation.
-  const digest = hashText(invite);
-  await db.transaction(`enrollment:${network}`, async (session) => {
-    if (await enrollments.findOne({ network, wallet }, { session })) return;
-    const reserved = await enrollments.countDocuments({ network, completed: { $in: [0, 1] } }, { session });
-    if (BigInt(reserved) >= ceiling) {
-      throw new ApiError(409, "demo_capacity", "The demo sponsor has no available enrollment slots.");
-    }
-    if (await enrollments.findOne({ network, invite: digest }, { session })) {
-      throw new ApiError(409, "invite_used", "This invite already belongs to another wallet.");
-    }
-    await enrollments.insertOne({
-      network, wallet, invite: digest, funded: Number(!isActive), grant: String(isActive ? 0n : grant),
-      sweep: null, sweep_hash: null, sweep_raw: null, completed: 0,
-    }, { session });
-  });
+  await reserveEnrollment(db, enrollmentRow(chain, wallet, invite, isActive), ceiling);
   return { phase };
 }
 
@@ -150,7 +195,7 @@ export async function submitSweep(db: Database, chain: Runtime, wallet: Address,
     chain.client.getTransactionCount({ address: wallet, blockTag: "pending" }),
   ]);
   const enrollments = db.collection<Enrollment>("enrollment");
-  const unsubmitted = { network: chain.config.network, wallet, sweep_hash: null, sweep: row.sweep };
+  const unsubmitted = { network: row.network, wallet, sweep_hash: null, sweep: row.sweep };
   if (!latest.baseFeePerGas || latest.baseFeePerGas > BigInt(quoted.priceWei)) {
     const result = await enrollments.updateOne(unsubmitted, { $set: { sweep: null } });
     if (!result.matchedCount && (await load(db, chain, wallet))?.sweep_hash === hash) return { hash };
@@ -169,7 +214,7 @@ export async function submitSweep(db: Database, chain: Runtime, wallet: Address,
 
 async function requestSweep(db: Database, chain: Runtime, enrollment: Enrollment): Promise<ActivationState> {
   const wallet = enrollment.wallet;
-  const funding = await operation(db, chain, wallet, "fund");
+  const funding = await operation(db, chain, wallet, fundingPurpose(chain));
   if (!funding) return { phase: "funding" };
   const block = await finalizedBlock(chain);
   const fundingResult = await receiptState(chain, funding.hash, block.number);
@@ -201,7 +246,7 @@ async function requestSweep(db: Database, chain: Runtime, enrollment: Enrollment
   }
   const sweep = buildSweep(signer.address, balance, latest.baseFeePerGas ?? 0n, nonce);
   const updated = await db.collection<Enrollment>("enrollment").updateOne(
-    { network: chain.config.network, wallet, sweep: null, completed: 0 },
+    { network: enrollment.network, wallet, sweep: null, completed: 0 },
     { $set: { sweep: JSON.stringify(sweep) } },
   );
   if (updated.matchedCount) return { phase: "sweep", fundingHash, sweep };
@@ -214,7 +259,10 @@ async function requestSweep(db: Database, chain: Runtime, enrollment: Enrollment
 export async function activationStatus(db: Database, chain: Runtime, wallet: Address): Promise<ActivationState | undefined> {
   const row = await load(db, chain, wallet);
   if (!row) return undefined;
-  const [funding, enrollment] = await Promise.all([operation(db, chain, wallet, "fund"), operation(db, chain, wallet, "enroll")]);
+  const [funding, enrollment] = await Promise.all([
+    operation(db, chain, wallet, fundingPurpose(chain)),
+    chain.config.faucetWarmup ? null : operation(db, chain, wallet, "enroll"),
+  ]);
   const fundingHash = funding?.hash;
   const enrollmentHash = enrollment?.hash;
   const sweepHash = row.sweep_hash ?? undefined;
@@ -239,7 +287,7 @@ async function submitOperator(
     );
     if (deleted.deletedCount) {
       await db.collection<Enrollment>("enrollment").updateOne(
-        { network, wallet, completed: 0 }, { $set: { completed: 2 } }, { session },
+        { network: enrollmentNetwork(chain), wallet, completed: 0 }, { $set: { completed: 2 } }, { session },
       );
     }
   });
@@ -247,17 +295,18 @@ async function submitOperator(
 
 async function progressEnrollment(db: Database, chain: Runtime, lease: SyncLease, row: Enrollment, block: bigint) {
   const { wallet } = row;
-  const scope = { network: chain.config.network, wallet };
+  const scope = { network: row.network, wallet };
   const enrollments = db.collection<Enrollment>("enrollment");
   const finish = (completed: 1 | 2) => lease.write(db, (session) => enrollments.updateOne(
     { ...scope, completed: 0 }, { $set: { completed } }, { session },
   ));
   if (row.funded) {
-    const funding = await prepareOperation(db, chain, lease, wallet, "fund", BigInt(row.grant));
+    const purpose = fundingPurpose(chain);
+    const funding = await prepareOperation(db, chain, lease, wallet, purpose, BigInt(row.grant));
     const status = await receiptState(chain, funding.hash, block);
     if (status === "failed") return finish(2);
     if (status === "pending") {
-      await submitOperator(db, chain, lease, wallet, "fund", funding);
+      await submitOperator(db, chain, lease, wallet, purpose, funding);
       return;
     }
     const { sweep_raw: raw, sweep_hash: hash } = row;
@@ -279,6 +328,7 @@ async function progressEnrollment(db: Database, chain: Runtime, lease: SyncLease
     ]);
     if (!active || balance !== 0n) return finish(2);
   }
+  if (chain.config.faucetWarmup) return finish(1);
   const [limit] = await quota(chain, wallet, block);
   if (limit > 0) return finish(1);
   const grant = await prepareOperation(db, chain, lease, wallet, "enroll", 0n);
@@ -289,7 +339,7 @@ async function progressEnrollment(db: Database, chain: Runtime, lease: SyncLease
 
 export async function advanceEnrollments(db: Database, chain: Runtime, block: bigint, lease: SyncLease) {
   if (!chain.config.operator) return;
-  const { network } = chain.config;
+  const network = enrollmentNetwork(chain);
   const start = lease.positions.enrollment_after;
   const enrollments = db.collection<Enrollment>("enrollment");
   const page = (after: ObjectId | null) => enrollments.find({

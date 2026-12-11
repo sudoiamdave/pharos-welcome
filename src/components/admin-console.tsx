@@ -1,6 +1,6 @@
 "use client";
 
-import { Activity, ArrowUpRight, CircleAlert, Database, RefreshCw, ShieldCheck, WalletCards } from "lucide-react";
+import { Activity, ArrowUpRight, CircleAlert, Database, LogOut, RefreshCw, ShieldCheck, WalletCards } from "lucide-react";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { createPublicClient, createWalletClient, custom, http, isAddressEqual, type Address, type Hex } from "viem";
 import { registryAbi, sponsorAbi } from "../lib/contracts";
@@ -13,7 +13,8 @@ import { ReceiptDrawer } from "./receipt-drawer";
 import { ApiError, api, getBrowserAccount, injectedProvider, messageFor, phrs, shortAddress, signIn, switchAtlantic, useWallet } from "./wallet-provider";
 
 type BrowserAccount = { address: Address; chainId: number };
-type WriteFeedback = { hash: Hex; state: "pending" | "confirmed" | "failed" };
+type PendingWrite = { hash: Hex; state: "pending"; onConfirmed?: () => void };
+type WriteFeedback = PendingWrite | { hash: Hex; state: "confirmed" | "failed" | "cancelled" | "replaced" };
 type Review = { change: PolicyChange; onConfirmed?: () => void };
 
 function Analytics({ data, explorer, onInspect }: { data: AdminData; explorer: string; onInspect(hash: Hex): void }) {
@@ -77,7 +78,7 @@ function Analytics({ data, explorer, onInspect }: { data: AdminData; explorer: s
 }
 
 export function AdminConsole() {
-  const { config, configError } = useWallet();
+  const { config, configError, disconnect } = useWallet();
   const [browser, setBrowser] = useState<BrowserAccount>();
   const [data, setData] = useState<AdminData>();
   const [busy, setBusy] = useState<string>();
@@ -88,10 +89,26 @@ export function AdminConsole() {
   const generation = useRef(0);
   const working = useRef(false);
   const requestedSwitch = useRef(false);
+  const receiptWait = useRef<AbortController | null>(null);
+  const connectButton = useRef<HTMLButtonElement>(null);
+  const restoreConnectFocus = useRef(false);
   const explorer = config?.explorerUrl ?? ATLANTIC_EXPLORER;
   const wrongNetwork = !!browser && browser.chainId !== ATLANTIC_CHAIN_ID;
   const connected = !!browser;
   const receipt = data?.history.find((record) => record.hash === receiptHash);
+  const pendingWrite = write?.state === "pending" ? write : undefined;
+
+  useEffect(() => () => {
+    generation.current++;
+    receiptWait.current?.abort();
+  }, []);
+
+  useEffect(() => {
+    if (!data && restoreConnectFocus.current) {
+      restoreConnectFocus.current = false;
+      connectButton.current?.focus();
+    }
+  }, [data]);
 
   const verify = async (switchNetwork = false) => {
     if (!config?.configured || working.current) return;
@@ -149,20 +166,23 @@ export function AdminConsole() {
     }
   }, []);
 
+  const resetOwner = useCallback((reason?: string) => {
+    generation.current++;
+    receiptWait.current?.abort();
+    working.current = false;
+    setBusy(undefined);
+    setData(undefined);
+    setWrite(undefined);
+    setReview(undefined);
+    setReceiptHash(undefined);
+    setBrowser(undefined);
+    setError(reason);
+  }, []);
+
   useEffect(() => {
     if (!connected) return;
     const provider = injectedProvider();
-    const invalidate = () => {
-      generation.current++;
-      working.current = false;
-      setBusy(undefined);
-      setData(undefined);
-      setWrite(undefined);
-      setReview(undefined);
-      setReceiptHash(undefined);
-      setBrowser(undefined);
-      setError("The wallet changed. Connect the sponsor owner to continue.");
-    };
+    const invalidate = () => resetOwner("The wallet changed. Connect the sponsor owner to continue.");
     const handleChain = (chain: string) => {
       if (requestedSwitch.current && Number(chain) === ATLANTIC_CHAIN_ID) return;
       invalidate();
@@ -173,7 +193,7 @@ export function AdminConsole() {
       provider.removeListener?.("accountsChanged", invalidate);
       provider.removeListener?.("chainChanged", handleChain);
     };
-  }, [connected]);
+  }, [connected, resetOwner]);
 
   useEffect(() => {
     if (!data || !browser) return;
@@ -181,21 +201,61 @@ export function AdminConsole() {
     return () => clearInterval(timer);
   }, [data, browser, refresh]);
 
-  async function apply(change: PolicyChange) {
-    if (!browser || !data || !config?.sponsor || working.current || wrongNetwork) return false;
+  function signOut() {
+    restoreConnectFocus.current = true;
+    resetOwner();
+    disconnect();
+  }
+
+  async function readPolicyReceipt(pending: PendingWrite, account: BrowserAccount, rpcUrl: string, operation: number) {
+    const controller = new AbortController();
+    receiptWait.current = controller;
+    let replacement: "cancelled" | "replaced" | undefined;
+    try {
+      const reading = createPublicClient({ chain: atlantic, transport: http(rpcUrl) });
+      const receipt = await reading.waitForTransactionReceipt({
+        hash: pending.hash, timeout: 50_000, signal: controller.signal,
+        onReplaced: ({ reason }) => { if (reason !== "repriced") replacement = reason; },
+      });
+      if (generation.current !== operation) return;
+      const state = replacement ?? (receipt.status === "success" ? "confirmed" : "failed");
+      setWrite({ hash: replacement ? pending.hash : receipt.transactionHash, state });
+      if (state === "confirmed") pending.onConfirmed?.();
+      await refresh(account);
+    } catch {
+      if (generation.current === operation) setError("Atlantic hasn’t confirmed this transaction yet. Check its status again.");
+    } finally {
+      if (receiptWait.current === controller) receiptWait.current = null;
+    }
+  }
+
+  async function runPolicyTask(label: string, run: (operation: number) => Promise<void>) {
+    if (working.current) return;
     const operation = ++generation.current;
     working.current = true;
-    setBusy("Approve the policy transaction in your wallet.");
+    setBusy(label);
     setError(undefined);
-    setWrite(undefined);
     try {
+      await run(operation);
+    } catch (cause) {
+      if (generation.current === operation) setError(messageFor(cause));
+    } finally {
+      if (generation.current === operation) { setBusy(undefined); working.current = false; }
+    }
+  }
+
+  function apply(change: PolicyChange, onConfirmed?: () => void) {
+    if (!browser || !data || !config?.sponsor || wrongNetwork || pendingWrite) return;
+    void runPolicyTask("Approve the policy transaction in your wallet.", async (operation) => {
+      setWrite(undefined);
       const provider = injectedProvider();
       const account = await getBrowserAccount(provider, false);
+      if (generation.current !== operation) return;
       if (account.chainId !== ATLANTIC_CHAIN_ID || !isAddressEqual(account.address, browser.address) || !isAddressEqual(account.address, data.owner)) {
         setData(undefined);
         setBrowser(account);
         setError("Connect the sponsor owner on Atlantic to make changes.");
-        return false;
+        return;
       }
       const client = createWalletClient({ account: account.address, chain: atlantic, transport: custom(provider) });
       const base = { address: data.sponsor, abi: sponsorAbi } as const;
@@ -209,29 +269,24 @@ export function AdminConsole() {
         case "fee": hash = await client.writeContract({ ...base, functionName: "setRegistryGasPrice", args: [change.price] }); break;
         case "fund": hash = await client.writeContract({ address: config.registry, abi: registryAbi, functionName: "lockFor", args: [data.sponsor], value: change.amount }); break;
       }
-      if (generation.current !== operation) return false;
-      setWrite({ hash, state: "pending" });
+      if (generation.current !== operation) return;
+      const pending: PendingWrite = { hash, state: "pending", onConfirmed };
+      setWrite(pending);
       setBusy("Waiting for Atlantic confirmation…");
-      const reading = createPublicClient({ chain: atlantic, transport: http(config.rpcUrl) });
-      const receipt = await reading.waitForTransactionReceipt({ hash, timeout: 50_000 });
-      if (generation.current !== operation) return false;
-      const succeeded = receipt.status === "success";
-      setWrite({ hash: receipt.transactionHash, state: succeeded ? "confirmed" : "failed" });
-      await refresh(browser);
-      return succeeded;
-    } catch (cause) {
-      if (generation.current === operation) setError(messageFor(cause));
-      return false;
-    } finally {
-      if (generation.current === operation) { setBusy(undefined); working.current = false; }
-    }
+      await readPolicyReceipt(pending, browser, config.rpcUrl, operation);
+    });
+  }
+
+  function checkPolicyStatus() {
+    if (!pendingWrite || !browser || !config || wrongNetwork) return;
+    void runPolicyTask("Checking Atlantic for a receipt…", (operation) => readPolicyReceipt(pendingWrite, browser, config.rpcUrl, operation));
   }
 
   function confirmReview() {
     if (!review) return;
     const { change, onConfirmed } = review;
     setReview(undefined);
-    void apply(change).then((succeeded) => { if (succeeded) onConfirmed?.(); });
+    apply(change, onConfirmed);
   }
 
   return (
@@ -242,7 +297,10 @@ export function AdminConsole() {
           <h1>Sponsor console</h1>
           <p>Manage sponsorship policy and audit fees settled on Atlantic.</p>
         </div>
-        {data && <button className="button button-secondary button-small" type="button" onClick={() => browser && void refresh(browser)}><RefreshCw size={15} aria-hidden="true" /> Refresh data</button>}
+        {data && <div className="receipt-actions">
+          <button className="button button-secondary button-small" type="button" onClick={() => browser && void refresh(browser)}><RefreshCw size={15} aria-hidden="true" /> Refresh data</button>
+          <button className="text-button" type="button" onClick={signOut}><LogOut size={15} aria-hidden="true" /> Sign out</button>
+        </div>}
       </header>
       {!data ? (
         <section className="panel admin-connect">
@@ -251,7 +309,7 @@ export function AdminConsole() {
           <p>Connect the browser wallet that owns the Atlantic sponsor to view analytics and manage its policy.</p>
           {(configError || (config && !config.configured)) && <p className="notice"><CircleAlert size={16} aria-hidden="true" /> {configError ?? "Set up the Atlantic sponsor deployment to enable the console."}</p>}
           {wrongNetwork && <p className="notice" role="status"><CircleAlert size={16} aria-hidden="true" /> The owner wallet is on the wrong network.</p>}
-          <button className="button button-primary" type="button" onClick={() => void verify(wrongNetwork)} disabled={!!busy || !config?.configured}>
+          <button ref={connectButton} className="button button-primary" type="button" onClick={() => void verify(wrongNetwork)} disabled={!!busy || !config?.configured}>
             {busy ?? (wrongNetwork ? "Switch to Atlantic" : "Connect owner wallet")}
           </button>
           {error && <p className="form-error" role="alert">{error}</p>}
@@ -267,12 +325,13 @@ export function AdminConsole() {
             <div><dt>Finalized block</dt><dd>{data.finalizedBlock}</dd></div>
             <div><dt>Indexed through</dt><dd>{data.indexedBlock ?? "Awaiting sync"}</dd></div>
           </dl>
-          <PolicyControls data={data} busy={!!busy} onChange={(change, onConfirmed) => setReview({ change, onConfirmed })} onboardingAddress={config?.onboarding} />
+          <PolicyControls data={data} busy={!!busy || !!pendingWrite} onChange={(change, onConfirmed) => setReview({ change, onConfirmed })} onboardingAddress={config?.onboarding} />
           <Analytics data={data} explorer={explorer} onInspect={setReceiptHash} />
           {(busy || write || error) && <div className="admin-feedback" aria-live="polite">
             {busy && <p><RefreshCw className="spinner" size={15} aria-hidden="true" /> {busy}</p>}
             {write && <p>Policy transaction {write.state} <TransactionLink hash={write.hash} explorer={explorer} /></p>}
             {error && <p className="form-error">{error}</p>}
+            {pendingWrite && !busy && <button className="button button-secondary button-small" type="button" onClick={checkPolicyStatus}>Check transaction status</button>}
           </div>}
           {review && config && <PolicyReview change={review.change} data={data} rpcUrl={config.rpcUrl} onClose={() => setReview(undefined)} onConfirm={confirmReview} />}
           {receipt && <ReceiptDrawer key={receipt.hash} record={receipt} explorer={explorer} onClose={() => setReceiptHash(undefined)} />}

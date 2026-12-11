@@ -1,5 +1,6 @@
 import { ArrowUpRight, Clock3, History } from "lucide-react";
 import type { TransactionRecord } from "../lib/model";
+import { FAUCET_SPONSOR } from "../lib/network";
 import { phrs, shortAddress } from "./wallet-provider";
 
 const actionLabels: Record<TransactionRecord["action"], string> = {
@@ -28,8 +29,9 @@ export function TransactionStatus({ status }: { status: TransactionRecord["statu
   );
 }
 
-export function feePayerLabel(payer: TransactionRecord["payer"]) {
-  return payer === "sponsor" ? "Sponsor" : payer === "sender" ? "Wallet" : "Awaiting fee attribution";
+export function feePayerLabel({ payer, sponsorshipPayer }: Pick<TransactionRecord, "payer" | "sponsorshipPayer">) {
+  if (payer === "sponsor") return sponsorshipPayer?.toLowerCase() === FAUCET_SPONSOR ? "FaucetSponsor" : "Sponsor";
+  return payer === "sender" ? "Wallet" : "Awaiting fee attribution";
 }
 
 export function TransactionLink({ hash, explorer, children }: {
@@ -71,7 +73,7 @@ export function ActivityTable({ history, explorer, includeWallet = false, onInsp
               {includeWallet && <td><code title={entry.wallet}>{shortAddress(entry.wallet)}</code></td>}
               <td><TransactionStatus status={entry.status} /></td>
               <td>
-                <span>{feePayerLabel(entry.payer)}</span>
+                <span>{feePayerLabel(entry)}</span>
                 {entry.payer !== "unresolved" && entry.feeWei !== null && <small>{phrs(entry.feeWei, 18)} PHRS</small>}
               </td>
               <td>{onInspect

@@ -95,9 +95,9 @@ export async function historicalBalance(chain: Runtime, wallet: Address, block: 
   return chain.client.getBalance({ address: wallet, blockNumber: block });
 }
 
-export function lockedBalance(chain: Runtime, blockNumber: bigint): Promise<bigint> {
+export function lockedBalance(chain: Runtime, blockNumber: bigint, payer = chain.config.sponsor): Promise<bigint> {
   return chain.client.readContract({
-    address: chain.config.registry, abi: registryAbi, functionName: "lockedBalanceOf", args: [chain.config.sponsor], blockNumber,
+    address: chain.config.registry, abi: registryAbi, functionName: "lockedBalanceOf", args: [payer], blockNumber,
   });
 }
 

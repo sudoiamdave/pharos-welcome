@@ -1,7 +1,7 @@
 import { getAddress, isAddress, isHex, parseEther, type Address, type Hex } from "viem";
 import { privateKeyToAccount } from "viem/accounts";
 import type { AppConfig } from "../lib/model";
-import { ATLANTIC_CHAIN_ID, ATLANTIC_EXPLORER, ATLANTIC_RPC, SPONSOR_REGISTRY } from "../lib/network";
+import { ATLANTIC_CHAIN_ID, ATLANTIC_EXPLORER, ATLANTIC_RPC, FAUCET_SPONSOR, SPONSOR_REGISTRY } from "../lib/network";
 import { database, defaultDatabaseName, validDatabaseName } from "./db";
 import { ApiError } from "./http";
 
@@ -29,6 +29,7 @@ function url(value?: string): string | null {
 export function settings() {
   const env = process.env;
   const originUrl = url(env.APP_ORIGIN);
+  const faucetWarmup = env.DEMO_FAUCET_WARMUP === "1";
   return {
     origin: originUrl ? new URL(originUrl).origin : undefined,
     dbUri: env.MONGODB_URI?.trim(),
@@ -40,7 +41,8 @@ export function settings() {
     deployBlock: decimal(env.WELCOME_DEPLOY_BLOCK),
     issuer: account(env.VOUCHER_ISSUER_PRIVATE_KEY),
     operator: account(env.DEMO_OPERATOR_PRIVATE_KEY),
-    grant: decimal(env.DEMO_ACTIVATION_GRANT_WEI) ?? parseEther("0.01"),
+    faucetWarmup,
+    grant: decimal(env.DEMO_ACTIVATION_GRANT_WEI) ?? parseEther(faucetWarmup ? "0.001" : "0.01"),
     vaultMinimum: decimal(env.WELCOME_VAULT_MIN_WEI),
     vaultFeeCap: decimal(env.WELCOME_VAULT_FEE_CAP_WEI),
     invites: (env.DEMO_INVITES ?? "").split(",").map((invite) => invite.trim())
@@ -48,7 +50,7 @@ export function settings() {
   };
 }
 
-export type Settings = ReturnType<typeof settings>;
+export type Settings = Omit<ReturnType<typeof settings>, "faucetWarmup"> & { faucetWarmup?: boolean };
 export type Deployment = Settings & { rpcUrl: string; sponsor: Address; onboarding: Address; deployBlock: bigint; network: string };
 
 export function deployment(config: Settings): Deployment | null {
@@ -73,6 +75,8 @@ export function publicSettings(config: Settings): AppConfig {
     onboarding: config.onboarding,
     registry: config.registry,
     funder: config.operator?.address ?? null,
+    sponsorshipMode: config.faucetWarmup ? "faucet-warmup" : "welcome",
+    sponsorshipPayer: config.faucetWarmup ? FAUCET_SPONSOR : config.sponsor,
   };
 }
 

@@ -1,6 +1,20 @@
 # Test report
 
-## Executed checks
+## Novu-inspired landing and browser warmup
+
+| Check | Result |
+| --- | --- |
+| `npm run test:e2e -- --workers=2` | 23 Chromium tests passed. Coverage includes wallet connection and network switching, activation and its balance return, native signing, fee payer and allowance display, pending and failed receipts, owner sign-out and receipt retry, keyboard navigation, mobile layout, and media fallbacks. |
+| `npm run test:coverage -- --maxWorkers=1` | 70 tests passed. SDK and server coverage reached 88.91% of lines, 85.38% of statements, 92.06% of functions, and 82.73% of branches. Tests use a local MongoDB replica set and RPC fixtures. |
+| `npm run build` | Compiled the production Next.js application and passed TypeScript checking. |
+| `forge test` | 16 contract tests passed, including 256 fuzz runs. |
+| Desktop scene in Chromium | Decoded all 241 original video frames and scrubbed forward and backward. Checked native capture after disabling Worker. Phones, reduced motion, and unavailable video use stills. |
+
+The suite waits for the application document before exercising wallet controls. Separate scene tests verify media loading and fallback. Earlier parallel runs hit test timeouts while waiting on external assets or while browser and database coverage ran together. The commands above passed in sequence.
+
+The warmup fixture covers two invites that share the same unsigned transaction fields, bounded retries after an RPC refusal, a finalized rejection, and fee reconciliation across approvals in the same block. The new hosted warmup still needs an activation operator with PHRS and a fresh confirmed browser receipt.
+
+## Prior hosted release
 
 | Command | Result |
 | --- | --- |
@@ -30,7 +44,8 @@ An earlier coverage run timed out in the pending-queue fixture while the build c
 | --- | --- | --- |
 | Sponsor policy, onboarding action, boundary fixture | Implemented, tested, deployed and source-verified | Finalized deployment receipts and explorer records in [DEPLOYMENT.md](DEPLOYMENT.md). |
 | Native transaction signing, voucher, sponsor quote and submission | Implemented and tested | Public wire-format fixture and local API integration tests. The project vault is unfunded. |
-| Fresh wallet and preactivated zero-PHRS flows | Browser flows tested locally. CLI activation and registration verified on Atlantic with FaucetSponsor. | Both Chromium journeys use fixture RPC evidence. The project warmup used a 0.001 PHRS grant, and its active zero-PHRS wallet registered successfully. The server-managed flow and WelcomeSponsor pilot need a funded vault. [Warmup evidence](evidence/atlantic-faucet-registration.json) |
+| Fresh wallet and preactivated zero-PHRS flows | Browser flows implemented and tested with fixtures. CLI activation and registration verified on Atlantic with FaucetSponsor. | The confirmed warmup used a 0.001 PHRS grant and registered with an active zero-PHRS wallet. The opt-in browser warmup requires a funded activation operator. The WelcomeSponsor pilot requires a funded project vault. [Warmup evidence](evidence/atlantic-faucet-registration.json) |
+| Scroll story and action navigation | Implemented and tested locally | Desktop motion, fallback stills, focus, drag and keyboard navigation checked in Chromium. |
 | Guide, Explore gallery, and receipt details | Implemented and tested | Chromium coverage includes keyboard navigation, reduced motion, mobile layout, and pending and failed receipts. |
 | MongoDB persistence | Implemented and verified on Atlas | Sign-in, session durability, topology validation, and multi-client reads. |
 | Sponsor console and indexer | Implemented and verified on Vercel | The owner console read finalized registry and policy values and the cron route processed a batch. Historical settlement, canonical ordering, and recovery tested with fixtures. The dashboard shows the historical index cursor. |

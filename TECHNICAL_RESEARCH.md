@@ -25,4 +25,6 @@ The published Atlantic genesis sets a maximum of 1,000 transactions per block. A
 
 ## Challenge proof
 
+The browser campaign warmup uses the same native transaction format, zero-balance activation return, and designated FaucetSponsor as the verified CLI warmup. It restricts its relay to one invited registration on WelcomeOnboarding and derives registration status from the deployed contract. The app checks the approval and registry debit before naming a fee payer. The browser path has been exercised against RPC and MongoDB fixtures. [Warmup evidence](evidence/atlantic-faucet-registration.json)
+
 Enter official Track 1. Warm up with the designated FaucetSponsor using a controlled wallet. The public RPC accepted and finalized a real zero-PHRS registration on WelcomeOnboarding with FaucetSponsor. Gather the separate Track 1 boundary evidence using the organizer's assigned A/B/C accounts or the funded self-deployed sponsor. Save initial snapshots, two confirmed boundary receipts, a successful B control, and receipt, balance, and registry settlement evidence. [Project warmup evidence](evidence/atlantic-faucet-registration.json) · [Challenge brief](https://daffy-helicona-72b.notion.site/Build-Gasless-on-Pharos-Developer-Challenge-42be6346f1e880538bc4d1da4389ca72) · [Campaign registration](https://forms.gle/7hU3vY5B9r3NMEKi7)

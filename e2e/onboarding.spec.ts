@@ -1,8 +1,11 @@
 import { expect, test } from "@playwright/test";
 
+test.use({ reducedMotion: "reduce" });
+
 test("onboarding opens an accessible wallet menu and returns focus after dismissal", async ({ page }) => {
-  await page.goto("/");
-  await expect(page.getByRole("heading", { name: "Get started on Pharos without needing gas tokens." })).toBeVisible();
+  await page.goto("/", { waitUntil: "domcontentloaded" });
+  await expect(page.getByRole("heading", { name: "Pharos Welcome", exact: true })).toBeVisible();
+  await expect(page.getByText("Get started on Pharos without needing gas tokens.", { exact: true })).toBeVisible();
   const connect = page.getByRole("button", { name: "Connect wallet", exact: true }).first();
   await connect.click();
   const walletMenu = page.getByRole("dialog", { name: "Connect your wallet" });
@@ -49,7 +52,7 @@ test("the admin route gates owner controls", async ({ page }) => {
 
 test("the home page and Guide fit a 320 pixel viewport", async ({ page }) => {
   await page.setViewportSize({ width: 320, height: 740 });
-  await page.goto("/");
+  await page.goto("/", { waitUntil: "domcontentloaded" });
   await expect(page.getByRole("heading", { level: 1 })).toBeVisible();
   expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(320);
   await page.getByRole("link", { name: "Demo", exact: true }).click();

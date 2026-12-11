@@ -5,7 +5,7 @@ import { encodeFunctionData, isAddressEqual, type Hex } from "viem";
 import { actionFunctions, onboardingAbi } from "../lib/contracts";
 import type { ActionId, SponsorQuote, TransactionRecord, WalletStatus } from "../lib/model";
 import { parseNativeFields, signSponsoredTransaction } from "../lib/native";
-import { ATLANTIC_CHAIN_ID } from "../lib/network";
+import { ATLANTIC_CHAIN_ID, FAUCET_SPONSOR } from "../lib/network";
 import { api, messageFor, signIn, useWallet, type ConnectedWallet } from "./wallet-provider";
 
 type WalletSnapshot = {
@@ -157,12 +157,14 @@ export function useOnboarding() {
   }
 
   async function sponsor(action: ActionId) {
-    if (!wallet || wallet.kind !== "local" || !config?.onboarding || !config.sponsor
+    const payer = config?.sponsorshipPayer ?? config?.sponsor;
+    const warmup = config?.sponsorshipMode === "faucet-warmup";
+    if (!wallet || wallet.kind !== "local" || !config?.onboarding || !config.sponsor || !payer
+      || (warmup ? action !== "register" || !isAddressEqual(payer, FAUCET_SPONSOR) : !isAddressEqual(payer, config.sponsor))
       || currentSnapshot?.error || status?.eligibility !== "eligible"
       || !status.actions.some((entry) => entry.id === action && entry.eligible)
       || inFlight) return;
     const onboarding = config.onboarding;
-    const payer = config.sponsor;
     await run("Preparing sponsored transaction…", async (stillConnected) => {
       const quote = await api<SponsorQuote>("/api/sponsor/prepare", { action });
       const fields = parseNativeFields(quote.transaction);

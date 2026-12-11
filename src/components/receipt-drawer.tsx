@@ -13,7 +13,7 @@ export function ReceiptDrawer({ record, explorer, onClose }: {
 }) {
   const drawer = useRef<HTMLDialogElement>(null);
   const [copyFeedback, setCopyFeedback] = useState("");
-  const timestamp = record.timestamp === null ? undefined : new Date(record.timestamp * 1000);
+  const timestamp = record.timestamp === null ? undefined : new Date(record.timestamp);
 
   useEffect(() => {
     const node = drawer.current;
@@ -44,7 +44,7 @@ export function ReceiptDrawer({ record, explorer, onClose }: {
       <dl className="receipt-fields">
         <div><dt>Network</dt><dd>Atlantic testnet</dd></div>
         <div><dt>Transaction status</dt><dd><TransactionStatus status={record.status} /></dd></div>
-        <div><dt>Fee payer</dt><dd>{feePayerLabel(record.payer)}</dd></div>
+        <div><dt>Fee payer</dt><dd>{feePayerLabel(record)}</dd></div>
         {record.feeWei !== null && record.payer !== "unresolved" && <div><dt>Fee paid</dt><dd>{phrs(record.feeWei, 18)} PHRS</dd></div>}
         {record.blockNumber !== null && <div><dt>Block</dt><dd>{record.blockNumber}</dd></div>}
         {timestamp && <div><dt>Time</dt><dd><time dateTime={timestamp.toISOString()}>{timestamp.toISOString().replace("T", " ").replace(".000Z", " UTC")}</time></dd></div>}

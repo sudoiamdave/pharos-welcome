@@ -78,6 +78,7 @@ function PrepareStep({ check, explorer, canSign, prepared }: {
   const [invite, setInvite] = useState("");
   const { status, busy, readError } = check;
   const activation = status?.activation;
+  const warmup = status?.sponsorshipMode === "faucet-warmup";
   const needsInvite = canSign && !activation
     && (status?.eligibility === "invite-required" || status?.eligibility === "activation-required");
 
@@ -104,7 +105,7 @@ function PrepareStep({ check, explorer, canSign, prepared }: {
       {activation && <ActivationPanel state={activation} explorer={explorer} disabled={!canSign || !!busy} onSweep={() => void check.sweep()} />}
       {prepared && !activation && <p className="step-completion"><Check size={17} aria-hidden="true" /> Wallet prepared</p>}
       {!status && canSign && !readError && <p role="status">Checking your Atlantic wallet…</p>}
-      {status?.eligibility === "exhausted" && <p className="notice">This wallet has used its sponsored allowance.</p>}
+      {status?.eligibility === "exhausted" && <p className="notice">{warmup ? "This wallet is already registered." : "This wallet has used its sponsored allowance."}</p>}
       {status?.eligibility === "unavailable" && activation?.phase !== "failed" && <p className="notice">Sponsorship is unavailable for this wallet. Refresh its status before trying again.</p>}
     </>
   );
@@ -128,6 +129,7 @@ export function OnboardingGuide({ check, connect, explorer }: {
 }) {
   const { wallet, config, configError } = useWallet();
   const { status, history, wrongNetwork, busy, error, readError, inFlight, submitted } = check;
+  const warmup = config?.sponsorshipMode === "faucet-warmup";
   const [receiptSelection, setReceiptSelection] = useState<{ hash: TransactionRecord["hash"]; wallet: typeof wallet }>();
   const connected = wallet?.kind === "local";
   const canSign = connected && !!config?.configured && !readError;
@@ -175,6 +177,7 @@ export function OnboardingGuide({ check, connect, explorer }: {
       {(configError || (config && !config.configured)) && (
         <p className="notice guide-notice" role="status"><CircleAlert size={17} aria-hidden="true" /> {configError ?? "Sponsor setup is incomplete. A funded Atlantic deployment is required to submit actions."}</p>
       )}
+      {warmup && <p className="notice guide-notice"><strong>Campaign warmup</strong> FaucetSponsor covers one registration for each approved invite.</p>}
       {busy && <p className="notice guide-notice" role="status"><RefreshCw className="spinner" size={17} aria-hidden="true" /> {busy}</p>}
       {error && <p className="notice notice-error guide-notice" role="alert"><CircleAlert size={17} aria-hidden="true" /> {error}</p>}
       <div className="guide-layout">
@@ -208,7 +211,7 @@ export function OnboardingGuide({ check, connect, explorer }: {
             )}
             {status?.registered && (
               <div className="badge-action">
-                <div><h3>Claim welcome badge</h3><p>{status.hasBadge ? "Welcome badge claimed." : "Add the welcome badge to this test wallet."}</p></div>
+                <div><h3>Claim welcome badge</h3><p>{status.hasBadge ? "Welcome badge claimed." : warmup ? "Badge claims require WelcomeSponsor." : "Add the welcome badge to this test wallet."}</p></div>
                 {!status.hasBadge && <button type="button" className="button button-secondary" disabled={!canUseActions || !claimAction?.eligible} onClick={() => void check.sponsor("claimBadge")}>Sign and claim badge</button>}
               </div>
             )}

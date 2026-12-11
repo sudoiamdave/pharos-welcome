@@ -1,16 +1,13 @@
 "use client";
 
-import { ArrowRight, ArrowUpRight, Waves } from "lucide-react";
+import { Waves } from "lucide-react";
 import dynamic from "next/dynamic";
-import Image from "next/image";
-import Link from "next/link";
 import { useEffect, useRef, useState, type KeyboardEvent, type ReactNode } from "react";
 import { ATLANTIC_EXPLORER } from "../lib/network";
 import { focusGuideStep, OnboardingGuide, type OnboardingStep } from "./onboarding-guide";
 import { useOnboarding } from "./use-onboarding";
 import { WalletDialog } from "./wallet-dialog";
 import { useWallet } from "./wallet-provider";
-import { WalletSummary } from "./wallet-summary";
 
 const AtlanticExplore = dynamic(() => import("./atlantic-explore").then((module) => module.AtlanticExplore), {
   ssr: false,
@@ -34,6 +31,13 @@ function Demo({ check, connect, explorer, proof }: {
       stepToFocus.current = undefined;
     }
   }, [tab]);
+
+  useEffect(() => {
+    const step = window.location.hash.slice("#guide-".length);
+    if (window.location.hash.startsWith("#guide-") && (step === "connect" || step === "prepare" || step === "register" || step === "verify")) {
+      focusGuideStep(step);
+    }
+  }, []);
 
   function handleTabKeys(event: KeyboardEvent<HTMLDivElement>) {
     if (event.key === "Home") guideTab.current?.focus();
@@ -66,37 +70,14 @@ function Demo({ check, connect, explorer, proof }: {
   );
 }
 
-export function OnboardingExperience({ demo = false, proof }: { demo?: boolean; proof?: ReactNode }) {
-  const { wallet, config } = useWallet();
+export function OnboardingExperience({ proof }: { proof?: ReactNode }) {
+  const { config } = useWallet();
   const [connectOpen, setConnectOpen] = useState(false);
   const check = useOnboarding();
   const explorer = config?.explorerUrl ?? ATLANTIC_EXPLORER;
-  const connect = () => setConnectOpen(true);
   return (
     <>
-      {demo ? <Demo check={check} connect={connect} explorer={explorer} proof={proof} /> : (
-        <>
-          <section className="hero">
-            <div className="hero-copy">
-              <p className="network-label"><Waves size={17} aria-hidden="true" /> Atlantic Testnet</p>
-              <h1>Get started on Pharos without needing gas tokens.</h1>
-              <p>Register your test wallet. Pharos Welcome can cover the fee for eligible actions.</p>
-              <div className="hero-actions">
-                {wallet
-                  ? <Link className="button button-primary" href="/demo">Continue onboarding <ArrowRight size={17} aria-hidden="true" /></Link>
-                  : <>
-                    <button className="button button-primary" type="button" onClick={connect}>Connect wallet <ArrowRight size={17} aria-hidden="true" /></button>
-                    <Link className="text-button" href="/demo">View the demo <ArrowUpRight size={16} aria-hidden="true" /></Link>
-                  </>}
-              </div>
-            </div>
-            <div className="hero-visual" aria-hidden="true">
-              <div className="hero-art"><Image src="/atlantic-swell.jpg" alt="" fill preload sizes="(max-width: 740px) calc(100vw - 48px), (max-width: 1280px) 47vw, 592px" /></div>
-            </div>
-          </section>
-          <WalletSummary check={check} horizontal />
-        </>
-      )}
+      <Demo check={check} connect={() => setConnectOpen(true)} explorer={explorer} proof={proof} />
       <WalletDialog open={connectOpen} onClose={() => setConnectOpen(false)} />
     </>
   );

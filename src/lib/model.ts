@@ -1,6 +1,7 @@
 import type { Address, Hex } from "viem";
 
 export type ActionId = "register" | "claimBadge";
+export type SponsorshipMode = "welcome" | "faucet-warmup";
 
 export type AppConfig = {
   configured: boolean;
@@ -11,6 +12,8 @@ export type AppConfig = {
   onboarding: Address | null;
   registry: Address;
   funder?: Address | null;
+  sponsorshipMode?: SponsorshipMode;
+  sponsorshipPayer?: Address | null;
 };
 
 export type TransactionStatus = "pending" | "confirmed" | "failed" | "rejected";
@@ -21,6 +24,7 @@ export type TransactionRecord = {
   action: ActionId | "other";
   status: TransactionStatus;
   payer: "sponsor" | "sender" | "unresolved";
+  sponsorshipPayer?: Address;
   feeWei: string | null;
   blockNumber: string | null;
   timestamp: number | null;
@@ -51,6 +55,7 @@ export type WalletStatus = {
   actions: { id: ActionId; eligible: boolean; reason?: string }[];
   activation?: ActivationState;
   history: TransactionRecord[];
+  sponsorshipMode?: SponsorshipMode;
 };
 
 export type NativeFieldsJson = {

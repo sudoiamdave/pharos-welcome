@@ -9,15 +9,17 @@ import {
 import type { Deployment } from "./config";
 import type { Database } from "./db";
 import { advanceEnrollments } from "./enrollment";
+import { faucetApprovalLog, faucetApprovalMatches } from "./faucet-sponsor";
 import { ApiError } from "./http";
 import { classifyReceipt, nativeApproval, reconcilesSponsor, type ReceiptObservation } from "./settlement";
 import { parseVoucherData } from "../lib/voucher";
 import { decodeSignedSponsoredTransaction } from "../lib/native";
+import { FAUCET_SPONSOR } from "../lib/network";
 import { claimSyncLease, type SyncLease } from "./sync-lease";
 
 type Operation = {
   network: string; hash: Hex; wallet: Address; action: ActionId; raw: Hex; record: TransactionRecord;
-  status: TransactionStatus; updated: number; last_attempt: number;
+  status: TransactionStatus; updated: number; last_attempt: number; expiry?: number;
 };
 type SettlementEvidence = { before: string; after: string; registryLogCount: number };
 type Receipt = {
@@ -84,15 +86,18 @@ async function senderPaid(chain: Runtime, tx: RawTransaction, item: ReceiptObser
   }
 }
 
-async function observe(chain: Runtime, tx: RawTransaction, receipt: RawReceipt, block: bigint, count: number, requestedAction?: ActionId | "other") {
+async function observe(
+  chain: Runtime, tx: RawTransaction, receipt: RawReceipt, block: bigint, count: number,
+  requestedAction?: ActionId | "other", faucet = false,
+) {
   const action = requestedAction ?? actionFor(chain, tx);
   const externalSponsor = action !== "other" && typeof tx.payer === "string" && isAddress(tx.payer, { strict: false })
     && !same(tx.payer, zeroAddress) && !same(tx.payer, chain.config.sponsor) && (!receipt.payer || same(receipt.payer, tx.payer));
   const item: ReceiptObservation = {
     native: BigInt(receipt.type) === 0x53n && BigInt(tx.type) === 0x53n,
-    requestedSponsor: same(tx.payer, chain.config.sponsor) && (!receipt.payer || same(receipt.payer, chain.config.sponsor)),
+    requestedSponsor: faucet || same(tx.payer, chain.config.sponsor) && (!receipt.payer || same(receipt.payer, chain.config.sponsor)),
     externalSponsor,
-    approvalMatches: approvalMatches(chain, tx, receipt),
+    approvalMatches: faucet ? faucetApprovalMatches(tx, receipt) : approvalMatches(chain, tx, receipt),
     success: receipt.status === "0x1",
     applicationEvent: eventMatches(chain, tx, receipt, action),
     approvalRequired: !!requestedAction,
@@ -126,7 +131,7 @@ async function writeReceipts(db: Database, session: ClientSession, network: stri
   })), { session });
   const updated = Date.now();
   await db.collection<Operation>("operations").bulkWrite(accepted.map(({ hash, record }) => ({
-    updateOne: { filter: { network, hash }, update: { $set: { status: record.status, updated } } },
+    updateOne: { filter: { network, hash }, update: { $set: { status: record.status, updated }, $unset: { refusedBeforeInclusion: "" } } },
   })), { session });
 }
 
@@ -160,26 +165,37 @@ function relevant(log: RawLog, chain: Runtime): boolean {
   return same(log.address, chain.config.onboarding) && logEvent(log, "onboarding") !== null;
 }
 
-type Matched = { hash: Hex; tx: RawTransaction; receipt: RawReceipt; observation: ReceiptObservation; action: ActionId | "other" };
+type Matched = {
+  hash: Hex; tx: RawTransaction; receipt: RawReceipt; observation: ReceiptObservation;
+  action: ActionId | "other"; faucet: boolean;
+};
 
-async function observedTransaction(db: Database, chain: Runtime, hash: Hex, block: bigint, blockHash: Hex, count: number): Promise<Matched> {
+async function canonicalTransaction(chain: Runtime, hash: Hex, block: bigint, blockHash: Hex) {
   const [tx, receipt] = await Promise.all([rawTransaction(chain, hash), rawReceipt(chain, hash)]);
   if (!tx || !receipt || !same(tx.hash, hash) || !same(receipt.transactionHash, hash) ||
       !same(tx.from, receipt.from) || (tx.to !== null || receipt.to !== null) && !same(tx.to, receipt.to) ||
       !same(tx.blockHash, blockHash) || !same(receipt.blockHash, blockHash) || BigInt(receipt.blockNumber) !== block ||
       !same(tx.transactionIndex, receipt.transactionIndex)) throw new Error("Canonical receipt unavailable");
+  return { tx, receipt };
+}
+
+async function observedTransaction(db: Database, chain: Runtime, hash: Hex, block: bigint, blockHash: Hex, count: number): Promise<Matched> {
+  const { tx, receipt } = await canonicalTransaction(chain, hash, block, blockHash);
   const pending = (await db.collection<Operation>("operations").findOne(
     { network: chain.config.network, hash }, { projection: { action: 1, _id: 0 } },
   ))?.action;
-  const observation = await observe(chain, tx, receipt, block, count, pending);
-  return { hash, tx, receipt, observation, action: pending ?? actionFor(chain, tx) };
+  const action = pending ?? actionFor(chain, tx);
+  const faucet = action === "register" && actionFor(chain, tx) === "register" && BigInt(tx.value) === 0n
+    && same(tx.payer, FAUCET_SPONSOR) && (!receipt.payer || same(receipt.payer, FAUCET_SPONSOR));
+  const observation = await observe(chain, tx, receipt, block, count, pending, faucet);
+  return { hash, tx, receipt, observation, action, faucet };
 }
 
-async function verifySettlement(chain: Runtime, block: bigint, approved: ReceiptObservation[]) {
+async function verifySettlement(chain: Runtime, block: bigint, approved: ReceiptObservation[], payer = chain.config.sponsor) {
   if (block <= 0n || approved.length === 0) return { settled: false, evidence: null };
   try {
     const [prev, after, registryLogs] = await Promise.all([
-      lockedBalance(chain, block - 1n), lockedBalance(chain, block), logs(chain, [chain.config.registry], block, block),
+      lockedBalance(chain, block - 1n, payer), lockedBalance(chain, block, payer), logs(chain, [chain.config.registry], block, block),
     ]);
     // Registry movement event definitions must be independently verified. A
     // block with an unclassified registry log cannot prove settlement here.
@@ -187,6 +203,36 @@ async function verifySettlement(chain: Runtime, block: bigint, approved: Receipt
     return { settled, evidence: { before: String(prev), after: String(after), registryLogCount: registryLogs.length } };
   } catch {
     return { settled: false, evidence: null };
+  }
+}
+
+async function verifyFaucetSettlement(
+  chain: Runtime, block: bigint, blockHash: Hex, canonical: Set<string>, approvals: Matched[],
+) {
+  const unavailable = { settled: false, evidence: null };
+  if (!approvals.length) return unavailable;
+  try {
+    const activity = (await logs(chain, [FAUCET_SPONSOR], block, block)).filter(faucetApprovalLog);
+    if (activity.some((log) => !same(log.blockHash, blockHash) || BigInt(log.blockNumber) !== block ||
+        !canonical.has(log.transactionHash.toLowerCase()))) return unavailable;
+    const hashes = new Set(activity.map((log) => log.transactionHash.toLowerCase() as Hex));
+    const observations = approvals.map(({ observation }) => observation);
+    for (const { hash } of approvals) {
+      if (!hashes.delete(hash.toLowerCase() as Hex)) return unavailable;
+    }
+    for (const hash of hashes) {
+      const { tx, receipt } = await canonicalTransaction(chain, hash, block, blockHash);
+      if (BigInt(tx.type) !== 0x53n || BigInt(receipt.type) !== 0x53n || !same(tx.payer, FAUCET_SPONSOR)) continue;
+      if ((receipt.payer && !same(receipt.payer, FAUCET_SPONSOR)) || !faucetApprovalMatches(tx, receipt)) return unavailable;
+      observations.push({
+        native: true, requestedSponsor: true, approvalMatches: true, externalSponsor: false, approvalRequired: true,
+        success: receipt.status === "0x1", applicationEvent: false, senderPaidProven: false,
+        fee: BigInt(receipt.gasUsed) * BigInt(receipt.effectiveGasPrice),
+      });
+    }
+    return verifySettlement(chain, block, observations, FAUCET_SPONSOR);
+  } catch {
+    return unavailable;
   }
 }
 
@@ -210,18 +256,23 @@ async function indexBlock(db: Database, chain: Runtime, lease: SyncLease, block:
     observations.push(...matched);
   }
   const approved = observations.filter(({ observation }) => nativeApproval(observation));
-  const { settled, evidence } = await verifySettlement(chain, block, approved.map(({ observation }) => observation));
+  const [welcomeSettlement, faucetSettlement] = await Promise.all([
+    verifySettlement(chain, block, approved.filter(({ faucet }) => !faucet).map(({ observation }) => observation)),
+    verifyFaucetSettlement(chain, block, header.hash, canonical, approved.filter(({ faucet }) => faucet)),
+  ]);
   lease.signal.throwIfAborted();
   const network = chain.config.network;
   const blockNumber = storageNumber(block);
   const timestamp = storageNumber(header.timestamp * 1000n);
   const { registrations, ruleKeys } = blockMetadata(chain, source);
-  const records = observations.map(({ hash, tx, observation, action }): Receipt => {
+  const records = observations.map(({ hash, tx, observation, action, faucet }): Receipt => {
+    const { settled, evidence } = faucet ? faucetSettlement : welcomeSettlement;
     const outcome = classifyReceipt(observation, settled);
     const approval = nativeApproval(observation);
     const wallet = getAddress(tx.from);
     const record: TransactionRecord = {
       ...outcome, hash, wallet, action,
+      ...(approval ? { sponsorshipPayer: faucet ? getAddress(FAUCET_SPONSOR) : chain.config.sponsor } : {}),
       feeWei: outcome.payer === "unresolved" ? null : observation.fee.toString(),
       blockNumber: String(block), timestamp,
       ...(outcome.payer === "unresolved" ? { note: "The fee could not be reconciled with available Atlantic records." } : {}),
@@ -281,17 +332,17 @@ async function refreshUnresolved(db: Database, chain: Runtime, lease: SyncLease)
   const receipts = db.collection<Receipt>("receipts");
   const next = (after: number) => receipts.findOne({
     network: chain.config.network, canonical_approval: true, settlement: null, block: { $gt: after },
-  }, { sort: { block: 1 }, projection: { block: 1, _id: 0 } });
+  }, { sort: { block: 1 }, projection: { block: 1, hash: 1, _id: 0 } });
   const start = lease.positions.unresolved_after;
   const first = await next(start) ?? (start === -1 ? null : await next(-1));
   if (!first) return;
   const second = await next(first.block);
-  const blocks = second ? [first.block, second.block] : [first.block];
+  const receiptsToCheck = second ? [first, second] : [first];
   let failed = false;
-  for (const block of blocks) {
+  for (const { block, hash } of receiptsToCheck) {
     lease.signal.throwIfAborted();
     try {
-      await indexBlock(db, chain, lease, BigInt(block));
+      await indexBlock(db, chain, lease, BigInt(block), undefined, [hash]);
     } catch {
       failed = true;
     }
@@ -303,8 +354,9 @@ async function refreshUnresolved(db: Database, chain: Runtime, lease: SyncLease)
 async function refreshMissing(db: Database, chain: Runtime, lease: SyncLease, row: WithId<Operation>) {
   const now = Date.now();
   if (row.last_attempt > now - 12_000 || await rawTransaction(chain, row.hash)) return;
-  const { fields } = await decodeSignedSponsoredTransaction(row.raw);
-  const { expiry } = parseVoucherData(fields.payerData);
+  const expiry = row.expiry === undefined
+    ? parseVoucherData((await decodeSignedSponsoredTransaction(row.raw)).fields.payerData).expiry
+    : BigInt(row.expiry);
   const operations = db.collection<Operation>("operations");
   const pending = { _id: row._id, status: "pending" as const };
   if (expiry > BigInt(Math.floor(now / 1000))) {
@@ -455,7 +507,7 @@ export async function adminData(db: Database, chain: Runtime, wallet: Address): 
   for (const { record, canonical_approval } of indexed) {
     if (record.payer === "unresolved") unresolvedCount++;
     if (record.status !== "confirmed" && record.payer === "sender") senderPaidFailed++;
-    if (!canonical_approval) continue;
+    if (!canonical_approval || same(record.sponsorshipPayer, FAUCET_SPONSOR)) continue;
     approvedCount++;
     if (record.status === "confirmed") confirmedSucceeded++;
     else confirmedFailed++;

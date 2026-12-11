@@ -8,8 +8,11 @@ import { ATLANTIC_EXPLORER } from "../lib/network";
 
 export function AppShell({ children }: { children: ReactNode }) {
   const pathname = usePathname();
+  if (pathname === "/") return children;
+
   return (
     <div className="site-shell">
+      <a className="skip-link" href="#main">Skip to content</a>
       <header className="topbar">
         <div className="container topbar-inner">
           <Link className="wordmark" href="/" aria-label="Pharos Welcome home">

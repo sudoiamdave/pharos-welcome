@@ -16,7 +16,6 @@ export default function RootLayout({ children }: { children: ReactNode }) {
   return (
     <html lang="en">
       <body>
-        <a className="skip-link" href="#main">Skip to content</a>
         <WalletProvider>
           <AppShell>{children}</AppShell>
         </WalletProvider>

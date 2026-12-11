@@ -6,7 +6,7 @@ import {
 } from "viem";
 import { generatePrivateKey, privateKeyToAccount } from "viem/accounts";
 import { GET as cronGet } from "../src/app/api/cron/indexer/route";
-import { registryAbi, onboardingAbi, sponsorAbi } from "../src/lib/contracts";
+import { actionFunctions, registryAbi, onboardingAbi, sponsorAbi } from "../src/lib/contracts";
 import { decodeSignedSponsoredTransaction, parseNativeFields, signSponsoredTransaction } from "../src/lib/native";
 import { ATLANTIC_CHAIN_ID } from "../src/lib/network";
 import { parseVoucherData, voucherTypedData } from "../src/lib/voucher";
@@ -21,6 +21,7 @@ import { openTestDatabase } from "./mongo-test";
 const sponsor = getAddress("0x0000000000000000000000000000000000000061");
 const onboarding = getAddress("0x0000000000000000000000000000000000000062");
 const registry = getAddress("0x0000000000000000000000000000000000000063");
+const faucetSponsor = getAddress("0x0873e89858d3b08da1b7bd63a8846a12ffdb1356");
 const fundKey = generatePrivateKey();
 const quoteKey = generatePrivateKey();
 const operator = privateKeyToAccount(fundKey);
@@ -43,6 +44,7 @@ class Fixture {
   code = new Map<Address, Hex>();
   unavailableQuotas = new Set<Address>();
   submitted: Hex[] = [];
+  included: Hex[] = [];
   demoBudget = parseEther("1");
   demoAllocated = 0n;
   pauseAfterAllocation?: (observed: Hex) => Promise<Hex>;
@@ -90,8 +92,21 @@ class Fixture {
     return hash;
   }
 
+  async finalizeNativeRejection(raw: Hex) {
+    const { hash, sender, fields } = await decodeSignedSponsoredTransaction(raw);
+    this.receipts.set(hash, {
+      hash, transactionHash: hash, blockHash, blockNumber: numberToHex(block),
+      transactionIndex: numberToHex(this.included.length), from: sender, to: fields.to,
+      input: fields.data, value: numberToHex(fields.value), nonce: numberToHex(fields.nonce),
+      payer: fields.payer, type: "0x53", status: "0x0", logs: [],
+      gasUsed: numberToHex(31_070), effectiveGasPrice: numberToHex(price),
+    });
+    this.included.push(hash);
+  }
+
   contract(to: Address, data: Hex) {
-    const abi: Abi = isAddressEqual(to, sponsor) ? sponsorAbi : isAddressEqual(to, onboarding) ? onboardingAbi : registryAbi;
+    const abi: Abi = isAddressEqual(to, sponsor) || isAddressEqual(to, faucetSponsor)
+      ? sponsorAbi : isAddressEqual(to, onboarding) ? onboardingAbi : registryAbi;
     const { functionName, args } = decodeFunctionData({ abi, data });
     const address = args?.[0] as Address | undefined;
     if (functionName === "quotas" && address && this.unavailableQuotas.has(getAddress(address))) {
@@ -103,8 +118,10 @@ class Fixture {
       demoBudgetWei: this.demoBudget, demoAllocatedWei: this.demoAllocated, demoWalletBudgetWei: 10n ** 15n,
       quotas: [account?.limit ?? 0, account?.used ?? 0, 10n ** 15n, 10n ** 15n, true],
       registered: account?.registered ?? false, hasBadge: account?.badge ?? false,
-      lockedBalanceOf: this.locked, maxGasPriceOf: this.feeCap, withdrawalOf: [0n, 0n],
-      rules: [150_000n, price, true], canPay: this.policyAllows,
+      lockedBalanceOf: typeof address === "string" && /^0x[0-9a-f]{40}$/i.test(address) &&
+        isAddressEqual(address, faucetSponsor) ? parseEther("1000") : this.locked,
+      maxGasPriceOf: this.feeCap, withdrawalOf: [0n, 0n],
+      rules: [150_000n, price, true], canPay: this.policyAllows, willPay: this.policyAllows,
     };
     if (functionName === "register" || functionName === "claimWelcomeBadge") return "0x";
     if (!(functionName in result)) throw new Error(`Unexpected fixture function ${functionName}`);
@@ -115,7 +132,7 @@ class Fixture {
     const arg = req.params?.[0] as Address;
     switch (req.method) {
       case "eth_chainId": return numberToHex(this.wrongChain ? 1 : ATLANTIC_CHAIN_ID);
-      case "eth_getBlockByNumber": return { number: numberToHex(block), hash: blockHash, timestamp: numberToHex(Math.floor(Date.now() / 1000)), baseFeePerGas: numberToHex(this.fee), transactions: [] };
+      case "eth_getBlockByNumber": return { number: numberToHex(block), hash: blockHash, timestamp: numberToHex(Math.floor(Date.now() / 1000)), baseFeePerGas: numberToHex(this.fee), transactions: this.included };
       case "eth_getCode": return this.code.get(getAddress(arg)) ?? "0x";
       case "eth_getProof": return this.missingProof ? {} : { isExist: this.account(arg).active };
       case "eth_getBalance": return numberToHex(this.account(arg).balance);
@@ -191,6 +208,15 @@ function approve(account: typeof a = a) {
   Object.assign(fixture.account(account.address), { active: true, limit: 2 });
 }
 
+async function inviteActivatedWarmupWallets() {
+  vi.stubEnv("DEMO_FAUCET_WARMUP", "1");
+  chain = runtime(deployment(settings())!);
+  fixture.account(a.address).active = true;
+  fixture.account(b.address).active = true;
+  await enroll(db, chain, a.address, firstInvite);
+  await enroll(db, chain, b.address, secondInvite);
+}
+
 function deferred() {
   let resolve!: () => void;
   const promise = new Promise<void>((done) => { resolve = done; });
@@ -198,6 +224,129 @@ function deferred() {
 }
 
 describe("configured native sponsorship (fixture RPC)", () => {
+  it("honors independent quotes when two invited warmup wallets have identical transaction fields", async () => {
+    await inviteActivatedWarmupWallets();
+    const [first, second] = await Promise.all([
+      prepare(db, chain, a.address, "register"), prepare(db, chain, b.address, "register"),
+    ]);
+    expect(first.transaction).toEqual(second.transaction);
+    const firstRaw = await signSponsoredTransaction(parseNativeFields(first.transaction), a);
+    const secondRaw = await signSponsoredTransaction(parseNativeFields(second.transaction), b);
+    expect(await broadcast(db, chain, a.address, firstRaw)).toEqual({ hash: keccak256(firstRaw) });
+    expect(await broadcast(db, chain, b.address, secondRaw)).toEqual({ hash: keccak256(secondRaw) });
+    expect(fixture.submitted).toEqual([firstRaw, secondRaw]);
+  });
+
+  it("resubmits the same warmup hash once after a definite RPC refusal and a renewed quote", async () => {
+    await inviteActivatedWarmupWallets();
+    const initial = await prepare(db, chain, a.address, "register");
+    const raw = await signSponsoredTransaction(parseNativeFields(initial.transaction), a);
+    const hash = keccak256(raw);
+    fixture.send = "refused";
+    await expect(broadcast(db, chain, a.address, raw)).rejects.toMatchObject({ code: "rpc_rejected" });
+    expect(await transactionRecord(db, chain, hash)).toMatchObject({ status: "rejected" });
+    fixture.send = "accept";
+    await expect(broadcast(db, chain, a.address, raw)).rejects.toMatchObject({ code: "rpc_rejected" });
+    const renewed = await prepare(db, chain, a.address, "register");
+    expect(renewed.transaction).toEqual(initial.transaction);
+
+    const other = await openTestDatabase(db.name);
+    try {
+      await expect(Promise.all([
+        broadcast(db, chain, a.address, raw), broadcast(other, chain, a.address, raw),
+      ])).resolves.toEqual([{ hash }, { hash }]);
+    } finally {
+      await other.close();
+    }
+    expect(fixture.submitted).toEqual([raw, raw]);
+    expect(await transactionRecord(db, chain, hash)).toMatchObject({ status: "pending" });
+  });
+
+  it("stops repeated warmup refusals after two renewed attempts", async () => {
+    await inviteActivatedWarmupWallets();
+    fixture.send = "refused";
+    for (let attempt = 0; attempt < 4; attempt++) {
+      const quote = await prepare(db, chain, a.address, "register");
+      const raw = await signSponsoredTransaction(parseNativeFields(quote.transaction), a);
+      await expect(broadcast(db, chain, a.address, raw)).rejects.toMatchObject({ code: "rpc_rejected" });
+    }
+    expect(fixture.submitted).toHaveLength(3);
+    expect(new Set(fixture.submitted).size).toBe(1);
+  });
+
+  it("reconciles a newly visible finalized rejection without resubmitting it", async () => {
+    await inviteActivatedWarmupWallets();
+    const quote = await prepare(db, chain, a.address, "register");
+    const raw = await signSponsoredTransaction(parseNativeFields(quote.transaction), a);
+    const hash = keccak256(raw);
+    fixture.send = "refused";
+    await expect(broadcast(db, chain, a.address, raw)).rejects.toMatchObject({ code: "rpc_rejected" });
+    const renewed = await prepare(db, chain, a.address, "register");
+    expect(renewed.transaction).toEqual(quote.transaction);
+    await fixture.finalizeNativeRejection(raw);
+
+    expect(await broadcast(db, chain, a.address, raw)).toEqual({ hash });
+    expect(await runSync(db, chain.config)).toBe("complete");
+    expect(await transactionRecord(db, chain, hash)).toMatchObject({ status: "rejected", blockNumber: String(block) });
+    await expect(broadcast(db, chain, a.address, raw)).rejects.toMatchObject({ code: "rpc_rejected" });
+    expect(fixture.submitted).toEqual([raw]);
+  });
+
+  it("activates an invited fresh wallet and quotes one zero-PHRS FaucetSponsor registration", async () => {
+    vi.stubEnv("DEMO_FAUCET_WARMUP", "1");
+    vi.stubEnv("DEMO_ACTIVATION_GRANT_WEI", "");
+    chain = runtime(deployment(settings())!);
+    fixture.locked = 0n;
+    const account = fixture.account(a.address);
+
+    expect(await walletStatus(db, chain, a.address)).toMatchObject({
+      sponsorshipMode: "faucet-warmup", eligibility: "activation-required", remaining: 0,
+    });
+    await expect(prepare(db, chain, a.address, "register")).rejects.toMatchObject({ code: "action_unavailable" });
+    expect(await enroll(db, chain, a.address, firstInvite)).toEqual({ phase: "funding" });
+    expect(await runSync(db, chain.config)).toBe("complete");
+    expect(account.balance).toBe(parseEther("0.001"));
+    const activation = await activationStatus(db, chain, a.address);
+    expect(activation?.phase).toBe("sweep");
+    const sweep = activation!.sweep!;
+    const rawSweep = await a.signTransaction({
+      type: "eip1559", chainId: ATLANTIC_CHAIN_ID, nonce: sweep.nonce, to: sweep.to,
+      value: BigInt(sweep.valueWei), gas: BigInt(sweep.gas),
+      maxFeePerGas: BigInt(sweep.priceWei), maxPriorityFeePerGas: BigInt(sweep.priceWei),
+    });
+    await submitSweep(db, chain, a.address, rawSweep);
+    expect(await runSync(db, chain.config)).toBe("complete");
+    expect(await runSync(db, chain.config)).toBe("complete");
+    expect(await walletStatus(db, chain, a.address)).toMatchObject({
+      balanceWei: "0", eligibility: "eligible", remaining: 1, limit: 1, used: 0,
+      actions: [{ id: "register", eligible: true }, { id: "claimBadge", eligible: false }],
+    });
+
+    const quote = await prepare(db, chain, a.address, "register");
+    expect(quote.transaction).toMatchObject({
+      payer: faucetSponsor.toLowerCase(), payerData: "0x", to: onboarding, value: "0", data: actionFunctions.register.selector,
+    });
+    const raw = await signSponsoredTransaction(parseNativeFields(quote.transaction), a);
+    const { hash } = await decodeSignedSponsoredTransaction(raw);
+    fixture.send = "uncertain";
+    expect(await broadcast(db, chain, a.address, raw)).toEqual({ hash });
+    expect(await broadcast(db, chain, a.address, raw)).toEqual({ hash });
+    expect(fixture.submitted).toHaveLength(3);
+    expect(account.limit).toBe(0);
+    expect(await transactionRecord(db, chain, hash)).toMatchObject({ status: "pending", payer: "unresolved" });
+
+    fixture.send = "accept";
+    const skew = vi.spyOn(Date, "now").mockReturnValue(Date.now() + 13_000);
+    try {
+      expect(await runSync(db, chain.config)).toBe("complete");
+      expect(fixture.submitted.slice(2)).toEqual([raw, raw]);
+    } finally {
+      skew.mockRestore();
+    }
+    account.registered = true;
+    expect(await walletStatus(db, chain, a.address)).toMatchObject({ used: 1, remaining: 0, eligibility: "exhausted" });
+  });
+
   it("reports an unfunded vault before prompting new wallets to activate or use an invite", async () => {
     fixture.locked = 0n;
     fixture.account(b.address).active = true;

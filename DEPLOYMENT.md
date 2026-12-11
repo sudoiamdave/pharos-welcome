@@ -75,6 +75,14 @@ npm run build
 npm start
 ```
 
+### Invite-only browser warmup
+
+Set `DEMO_FAUCET_WARMUP=1` and supply `DEMO_INVITES` as a comma-separated list of private random codes. Hold ordinary PHRS in the configured demo operator wallet for the activation transfer. The default grant is 0.001 PHRS in warmup mode. Budget 0.001042 PHRS of operator balance for the default grant and its maximum first-transfer fee at a 1 gwei base fee. The confirmed balance return replenishes the grant after paying its own transfer fee.
+
+The Guide accepts one invite per wallet per mode. Once the wallet is active and holds zero PHRS, it can sign a native registration on the configured WelcomeOnboarding contract. The backend validates the registration against the campaign FaucetSponsor and reconciles the finalized approval and registry debit. The Guide displays registration eligibility from the onboarding contract. Warmup fees are recorded separately from WelcomeSponsor spending. [FaucetSponsor](https://atlantic.pharosscan.xyz/address/0x0873E89858D3B08da1B7Bd63a8846a12FfdB1356) · [Judge steps](DEMO_SCRIPT.md)
+
+Omit `DEMO_FAUCET_WARMUP` or set it to `0` to use WelcomeSponsor vouchers and quotas. Let outstanding grants and balance returns settle before switching modes. Follow the funded pilot procedure before enabling WelcomeSponsor actions.
+
 ## Vercel hosting
 
 The public deployment uses `https://pharos-welcome.vercel.app` as its application origin. The judge demo displays the verified warmup receipt and keeps the registration controls tied to live wallet and sponsor state. [Hosted app](https://pharos-welcome.vercel.app) · [Judge demo](https://pharos-welcome.vercel.app/demo)

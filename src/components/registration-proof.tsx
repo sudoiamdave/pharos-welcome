@@ -8,7 +8,7 @@ export function RegistrationProof() {
   if (evidence.status !== "verified" || evidence.mode !== "faucet-warmup-registration" || registration.receipt.status !== "0x1") return null;
 
   return (
-    <section className={`panel ${styles.proof}`} aria-labelledby="registration-proof-title">
+    <section className={`panel ${styles.proof}`} id="finalized-registration" aria-labelledby="registration-proof-title">
       <div className={styles.overview}>
         <span className={`action-icon ${styles.icon}`}><CircleCheck size={20} aria-hidden="true" /></span>
         <div>

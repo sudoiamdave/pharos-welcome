@@ -21,6 +21,8 @@ const onboarding = getAddress("0xe000000000000000000000000000000000000005");
 const registry = getAddress("0xf000000000000000000000000000000000000006");
 const otherSponsor = getAddress("0xa000000000000000000000000000000000000007");
 const otherTarget = getAddress("0xb000000000000000000000000000000000000008");
+const faucetSponsor = getAddress("0x0873e89858d3b08da1b7bd63a8846a12ffdb1356");
+const faucetApproval = "0x7aeb3a6fc5527c1e9210b99d13a68b8456610b8d2d24aa64cf8ae060a911f372";
 const network = "atlantic-indexer-test";
 const topic = (name: string) => toEventSelector(name);
 const hash = (value: bigint) => numberToHex(value, { size: 32 });
@@ -38,6 +40,7 @@ class AtlanticFixture {
   readonly receipts = new Map<Hex, RawReceipt>();
   readonly logs: RawLog[] = [];
   readonly vaults = new Map<bigint, bigint>();
+  readonly faucetVaults = new Map<bigint, bigint>();
   readonly balances = new Map<string, bigint>();
   private readonly rules = new Map<string, Rule>();
 
@@ -71,7 +74,7 @@ class AtlanticFixture {
     };
     const logs = [];
     if (options.approved) {
-      logs.push(this.event(at, id, sponsor, [
+      logs.push(payer === faucetSponsor ? this.event(at, id, faucetSponsor, [faucetApproval, indexed(from), hash(2n)]) : this.event(at, id, sponsor, [
         topic("SponsorshipApproved(address,uint64,address,bytes4,uint256,address)"), indexed(from), hash(2n), indexed(to),
       ], encodeAbiParameters([{ type: "bytes4" }, { type: "uint256" }, { type: "address" }],
         [input.slice(0, 10) as Hex, 100n, from])));
@@ -123,11 +126,12 @@ class AtlanticFixture {
   private readContract([call, at]: unknown[]) {
     const { to, data } = call as { to: Address; data: Hex };
     if (to.toLowerCase() === registry.toLowerCase()) {
-      const { functionName } = decodeFunctionData({ abi: registryAbi, data });
+      const { functionName, args } = decodeFunctionData({ abi: registryAbi, data });
       if (functionName === "maxGasPriceOf") return hash(3n);
       if (functionName === "lockedBalanceOf") {
         if (!this.archiveReadable) throw new Error("Historical registry read unavailable");
-        const amount = this.vaults.get(BigInt(String(at)));
+        const vault = args?.[0] === faucetSponsor ? this.faucetVaults : this.vaults;
+        const amount = vault.get(BigInt(String(at)));
         if (amount === undefined) throw new Error("No historical vault fixture");
         return hash(amount);
       }
@@ -401,6 +405,46 @@ describe("Atlantic ledger integration with local RPC fixtures", () => {
     expect(await transactionRecord(db, chain, internal)).toMatchObject({ status: "rejected", payer: "unresolved", feeWei: null });
     await expect(adminData(db, chain, owner)).resolves.toMatchObject({
       approvedCount: 0, confirmedSucceeded: 0, verifiedSpendWei: "0", wallets: [], spending: [],
+    });
+  });
+
+  it("reconciles a finalized FaucetSponsor registration alongside another faucet use and excludes both from the custom budget", async () => {
+    const receipt = fixture.transaction(1n, { payer: faucetSponsor, approved: true, registered: true, gasUsed: 21n });
+    const unrelated = fixture.transaction(1n, { from: walletB, payer: faucetSponsor, to: otherTarget, approved: true, gasUsed: 31n });
+    await queue(receipt, walletA);
+    fixture.finalized = 1n;
+    fixture.vaults.set(1n, 1_000n);
+    fixture.faucetVaults.set(0n, 1_000n);
+    fixture.faucetVaults.set(1n, 896n);
+    fixture.archiveReadable = false;
+    await sync();
+    expect(await transactionRecord(db, chain, receipt)).toMatchObject({ status: "confirmed", payer: "unresolved", feeWei: null });
+
+    fixture.archiveReadable = true;
+    await sync();
+    expect(await transactionRecord(db, chain, receipt)).toMatchObject({
+      status: "confirmed", payer: "sponsor", sponsorshipPayer: faucetSponsor, feeWei: "42",
+    });
+    expect(await transactionRecord(db, chain, unrelated)).toBeNull();
+    await expect(adminData(db, chain, owner)).resolves.toMatchObject({
+      onboardedWallets: 1, approvedCount: 0, confirmedSucceeded: 0, verifiedSpendWei: "0", wallets: [], spending: [],
+    });
+  });
+
+  it("reconciles the fee for an approved FaucetSponsor revert even without a registration event", async () => {
+    const receipt = fixture.transaction(1n, { payer: faucetSponsor, approved: true, success: false, gasUsed: 21n });
+    await queue(receipt, walletA);
+    fixture.finalized = 1n;
+    fixture.faucetVaults.set(0n, 1_000n);
+    fixture.faucetVaults.set(1n, 958n);
+    fixture.archiveReadable = false;
+    await sync();
+    expect(await transactionRecord(db, chain, receipt)).toMatchObject({ status: "failed", payer: "unresolved", feeWei: null });
+
+    fixture.archiveReadable = true;
+    await sync();
+    expect(await transactionRecord(db, chain, receipt)).toMatchObject({
+      status: "failed", payer: "sponsor", sponsorshipPayer: faucetSponsor, feeWei: "42",
     });
   });
 

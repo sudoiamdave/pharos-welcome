@@ -1,5 +1,5 @@
-import { OnboardingExperience } from "../components/onboarding-experience";
+import { WelcomeLanding } from "../components/welcome-landing";
 
 export default function Home() {
-  return <OnboardingExperience />;
+  return <WelcomeLanding />;
 }
