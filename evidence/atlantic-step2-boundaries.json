@@ -1,0 +1,266 @@
+{
+  "status": "verified",
+  "kitVersion": "v0.20.0",
+  "chainId": 688689,
+  "payer": "0xfa219F1493D5ee63cEbC266327E40F0A299D431B",
+  "target": "0x8C8bd92385A2945b1C9Dc3e6E33b4b24E09c0983",
+  "baseline": {
+    "blockNumber": "34423757",
+    "accounts": {
+      "A": {
+        "quota": {
+          "account": "0x22D6f8bC3fD4e4fe76778398D56754b25434829E",
+          "blockTag": "0x20d43cd",
+          "remainingWei": "20000000000000000",
+          "remainingPros": "0.02",
+          "granted": true
+        },
+        "nonce": 2,
+        "balanceWei": "19979000000000000"
+      },
+      "B": {
+        "quota": {
+          "account": "0x055552A3CD1938c47a3A103d77e347127B978Af2",
+          "blockTag": "0x20d43cd",
+          "remainingWei": "10000000000000000",
+          "remainingPros": "0.01",
+          "granted": true
+        },
+        "nonce": 2,
+        "balanceWei": "19979000000000000"
+      },
+      "C": {
+        "quota": {
+          "account": "0xfbb841babaB65878F8E786C2B03814cdc0246ca8",
+          "blockTag": "0x20d43cd",
+          "remainingWei": "0",
+          "remainingPros": "0.0",
+          "granted": false
+        },
+        "nonce": 2,
+        "balanceWei": "19949068000000000"
+      }
+    }
+  },
+  "cPreflight": {
+    "blockNumber": "34423767",
+    "context": {
+      "sender": "0xfbb841babaB65878F8E786C2B03814cdc0246ca8",
+      "nonce": 2,
+      "maxFeePerGas": "10000000000",
+      "maxPriorityFeePerGas": "0",
+      "gasLimit": "150000",
+      "to": "0x8C8bd92385A2945b1C9Dc3e6E33b4b24E09c0983",
+      "data": "0xa444f5e90000000000000000000000000000000000000000000000000000000000000001",
+      "value": "0",
+      "payerData": "0x"
+    },
+    "decision": {
+      "payer": "0xfa219F1493D5ee63cEbC266327E40F0A299D431B",
+      "decision": "InsufficientBudget",
+      "approved": false,
+      "reserveWei": "1500000000000000",
+      "remainingWei": "0",
+      "note": "Read-only preview at the latest block. Execution in a later block is binding."
+    }
+  },
+  "a": {
+    "blockNumber": "34423792",
+    "tx": {
+      "accessList": [],
+      "blockHash": "0x55621a5ce272ac87883bcf98e35aeaa620e6a773092cd8b388c9c42cc85ee3a0",
+      "blockNumber": "0x20d43f0",
+      "blockTimestamp": "0x6b1c0f10",
+      "chainId": "0xa8231",
+      "from": "0x22d6f8bc3fd4e4fe76778398d56754b25434829e",
+      "gas": "0x249f0",
+      "gasPrice": "0x3b9aca00",
+      "hash": "0x898f224b6f5c6d0090e7bdeb8e1fff1751acac83a6251465099220010964d759",
+      "input": "0xa444f5e90000000000000000000000000000000000000000000000000000000000000000",
+      "maxFeePerGas": "0x2540be400",
+      "maxPriorityFeePerGas": "0x0",
+      "nonce": "0x2",
+      "payer": "0xfa219f1493d5ee63cebc266327e40f0a299d431b",
+      "payerData": "0x",
+      "r": "0x3a02a9804786989da9e1ca604589f011ba39bd78ee3f8794419a027ab71e8365",
+      "s": "0x1725fc404d922c429b25d0b002e44c305ae831da06850429ee6d7a79e6065764",
+      "to": "0x8c8bd92385a2945b1c9dc3e6e33b4b24e09c0983",
+      "transactionIndex": "0x0",
+      "type": "0x53",
+      "v": "0x0",
+      "value": "0x0"
+    },
+    "receipt": {
+      "blockHash": "0x55621a5ce272ac87883bcf98e35aeaa620e6a773092cd8b388c9c42cc85ee3a0",
+      "blockNumber": "0x20d43f0",
+      "contractAddress": null,
+      "cumulativeGasUsed": "0x85b9",
+      "effectiveGasPrice": "0x3b9aca00",
+      "from": "0x22d6f8bc3fd4e4fe76778398d56754b25434829e",
+      "gasUsed": "0x85b9",
+      "logs": [
+        {
+          "address": "0xfa219f1493d5ee63cebc266327e40f0a299d431b",
+          "blockHash": "0x55621a5ce272ac87883bcf98e35aeaa620e6a773092cd8b388c9c42cc85ee3a0",
+          "blockNumber": "0x20d43f0",
+          "blockTimestamp": "0x6b1c0f10",
+          "data": "0x0000000000000000000000000000000000000000000000000005543df729c0000000000000000000000000000000000000000000000000000041b9a6e8584000",
+          "logIndex": "0x0",
+          "removed": false,
+          "topics": [
+            "0x4efe7c07b1c032b2c32c584cfba83ea44201aebdfc312825258a9961cceba599",
+            "0x00000000000000000000000022d6f8bc3fd4e4fe76778398d56754b25434829e",
+            "0x0000000000000000000000000000000000000000000000000000000000000002"
+          ],
+          "transactionHash": "0x898f224b6f5c6d0090e7bdeb8e1fff1751acac83a6251465099220010964d759",
+          "transactionIndex": "0x0"
+        }
+      ],
+      "logsBloom": "0x04000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000800000040000000000000000000000000000000000000000000002000000000000000000000000000000000000000000000000000000000000000000000000000000000080000000000000000000000000000000000000000000000000000000000000000000000000000000000000400000000100000000000000000000000000000000000000000000000000000000000100000000000000200000000000000000000002000000000000000000000040000000000000000000000000008000000000000000000000",
+      "payer": "0xfa219f1493d5ee63cebc266327e40f0a299d431b",
+      "status": "0x0",
+      "to": "0x8c8bd92385a2945b1c9dc3e6e33b4b24e09c0983",
+      "transactionHash": "0x898f224b6f5c6d0090e7bdeb8e1fff1751acac83a6251465099220010964d759",
+      "transactionIndex": "0x0",
+      "type": "0x53"
+    },
+    "approval": {
+      "kind": "CHALLENGE_QUOTA_RESERVED",
+      "payer": "0xfa219F1493D5ee63cEbC266327E40F0A299D431B",
+      "sender": "0x22D6f8bC3fD4e4fe76778398D56754b25434829E",
+      "nonce": "2",
+      "reservedWei": "1500000000000000",
+      "reservedPros": "0.0015",
+      "remainingWei": "18500000000000000",
+      "remainingPros": "0.0185"
+    },
+    "beforeQuota": {
+      "account": "0x22D6f8bC3fD4e4fe76778398D56754b25434829E",
+      "blockTag": "0x20d43ef",
+      "remainingWei": "20000000000000000",
+      "remainingPros": "0.02",
+      "granted": true
+    },
+    "afterQuota": {
+      "account": "0x22D6f8bC3fD4e4fe76778398D56754b25434829E",
+      "blockTag": "0x20d43f0",
+      "remainingWei": "18500000000000000",
+      "remainingPros": "0.0185",
+      "granted": true
+    },
+    "beforeWei": "19979000000000000",
+    "afterWei": "19979000000000000",
+    "feeWei": "34233000000000",
+    "quotaDebitedWei": "1500000000000000",
+    "settlement": {
+      "vaultBeforeWei": "409995272844000000000",
+      "vaultAfterWei": "409995238611000000000",
+      "vaultDebitWei": "34233000000000",
+      "matchesFee": true
+    },
+    "explorer": "https://atlantic.pharosscan.xyz/tx/0x898f224b6f5c6d0090e7bdeb8e1fff1751acac83a6251465099220010964d759"
+  },
+  "bAfterA": {
+    "account": "0x055552A3CD1938c47a3A103d77e347127B978Af2",
+    "blockTag": "0x20d43f0",
+    "remainingWei": "10000000000000000",
+    "remainingPros": "0.01",
+    "granted": true
+  },
+  "b": {
+    "blockNumber": "34423833",
+    "tx": {
+      "accessList": [],
+      "blockHash": "0x05e91d93de48698f38e254604ef6378428a728a7e3c23881566dd1a462639c5f",
+      "blockNumber": "0x20d4419",
+      "blockTimestamp": "0x6b1c0f34",
+      "chainId": "0xa8231",
+      "from": "0x055552a3cd1938c47a3a103d77e347127b978af2",
+      "gas": "0xd0e5",
+      "gasPrice": "0x3b9aca00",
+      "hash": "0x39e6520e57d35eb90356c8558f9b2517b895f74997c8090a48d286185a857df7",
+      "input": "0xa444f5e90000000000000000000000000000000000000000000000000000000000000001",
+      "maxFeePerGas": "0x2540be400",
+      "maxPriorityFeePerGas": "0x0",
+      "nonce": "0x2",
+      "payer": "0xfa219f1493d5ee63cebc266327e40f0a299d431b",
+      "payerData": "0x",
+      "r": "0xf7cdfc0fba1f6c4b9850c138739f218f85fbdf3785bc46693183328678e35c3d",
+      "s": "0x42fb082a06d9a209d00a531c244ac4252e38c62fcb8cef89c758c876585022b4",
+      "to": "0x8c8bd92385a2945b1c9dc3e6e33b4b24e09c0983",
+      "transactionIndex": "0x0",
+      "type": "0x53",
+      "v": "0x1",
+      "value": "0x0"
+    },
+    "receipt": {
+      "blockHash": "0x05e91d93de48698f38e254604ef6378428a728a7e3c23881566dd1a462639c5f",
+      "blockNumber": "0x20d4419",
+      "contractAddress": null,
+      "cumulativeGasUsed": "0x85da",
+      "effectiveGasPrice": "0x3b9aca00",
+      "from": "0x055552a3cd1938c47a3a103d77e347127b978af2",
+      "gasUsed": "0x85da",
+      "logs": [
+        {
+          "address": "0xfa219f1493d5ee63cebc266327e40f0a299d431b",
+          "blockHash": "0x05e91d93de48698f38e254604ef6378428a728a7e3c23881566dd1a462639c5f",
+          "blockNumber": "0x20d4419",
+          "blockTimestamp": "0x6b1c0f34",
+          "data": "0x0000000000000000000000000000000000000000000000000001e65ed7e2f4000000000000000000000000000000000000000000000000000021a09397de0c00",
+          "logIndex": "0x0",
+          "removed": false,
+          "topics": [
+            "0x4efe7c07b1c032b2c32c584cfba83ea44201aebdfc312825258a9961cceba599",
+            "0x000000000000000000000000055552a3cd1938c47a3a103d77e347127b978af2",
+            "0x0000000000000000000000000000000000000000000000000000000000000002"
+          ],
+          "transactionHash": "0x39e6520e57d35eb90356c8558f9b2517b895f74997c8090a48d286185a857df7",
+          "transactionIndex": "0x0"
+        }
+      ],
+      "logsBloom": "0x04000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000040000000000000000000000000000000000000000000002000000000000000000000000000000000000000000000000000000000000000000000000000000000080000000000000000000000000000000000000000000000000000000000000000100000000000002000008400000000100000000000000000000000000000000000000000000000000000000000100000000000000000000000000000000000000000000000000000000000040000000000000000000000000008000000000000000000000",
+      "payer": "0xfa219f1493d5ee63cebc266327e40f0a299d431b",
+      "status": "0x1",
+      "to": "0x8c8bd92385a2945b1c9dc3e6e33b4b24e09c0983",
+      "transactionHash": "0x39e6520e57d35eb90356c8558f9b2517b895f74997c8090a48d286185a857df7",
+      "transactionIndex": "0x0",
+      "type": "0x53"
+    },
+    "approval": {
+      "kind": "CHALLENGE_QUOTA_RESERVED",
+      "payer": "0xfa219F1493D5ee63cEbC266327E40F0A299D431B",
+      "sender": "0x055552A3CD1938c47a3A103d77e347127B978Af2",
+      "nonce": "2",
+      "reservedWei": "534770000000000",
+      "reservedPros": "0.00053477",
+      "remainingWei": "9465230000000000",
+      "remainingPros": "0.00946523"
+    },
+    "beforeQuota": {
+      "account": "0x055552A3CD1938c47a3A103d77e347127B978Af2",
+      "blockTag": "0x20d4418",
+      "remainingWei": "10000000000000000",
+      "remainingPros": "0.01",
+      "granted": true
+    },
+    "afterQuota": {
+      "account": "0x055552A3CD1938c47a3A103d77e347127B978Af2",
+      "blockTag": "0x20d4419",
+      "remainingWei": "9465230000000000",
+      "remainingPros": "0.00946523",
+      "granted": true
+    },
+    "beforeWei": "19979000000000000",
+    "afterWei": "19979000000000000",
+    "feeWei": "34266000000000",
+    "quotaDebitedWei": "534770000000000",
+    "settlement": {
+      "vaultBeforeWei": "409995238611000000000",
+      "vaultAfterWei": "409995204345000000000",
+      "vaultDebitWei": "34266000000000",
+      "matchesFee": true
+    },
+    "explorer": "https://atlantic.pharosscan.xyz/tx/0x39e6520e57d35eb90356c8558f9b2517b895f74997c8090a48d286185a857df7"
+  }
+}

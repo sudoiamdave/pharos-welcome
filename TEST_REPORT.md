@@ -58,6 +58,18 @@ The hosted Chromium run unlocked a fresh wallet at `0x1FA487Cc99291E7838d7200814
 
 The native `0x53` registration was the sole transaction in canonical finalized block 34,375,363. The receipt had status `0x1` and matching FaucetSponsor approval and `Registered` events. The wallet held 0 PHRS before and after the block. The fee for 82,473 gas at 1 gwei matched FaucetSponsor's exact registry debit of 82,473,000,000,000 wei (0.000082473 PHRS). The registry log count for the block was zero. [Finalized block](https://atlantic.pharosscan.xyz/block/34375363) · [Registration receipt](https://atlantic.pharosscan.xyz/tx/0xa342367d6173948ce65eb9713fe8184dfdee2e1251f8bf0ff4b975b57509c0bb) · [Verifier output](evidence/atlantic-browser-warmup.json)
 
+## ChallengeSponsor Step 2 verification
+
+Starter kit `v0.20.0` at commit `9e5d8d6` passed `./lab preflight` on Atlantic chain `688689`. ChallengeSponsor was live and its initial A/B/C quotas were 0.02, 0.01, and 0 PROS. The evidence records the common baseline at block 34,423,757. [Step 2 guide](https://gist.github.com/code-tsao/92d422995552b995c03150009f3c9249) · [Starter kit](https://github.com/code-tsao/pharos-sponsored-tx-challenge-starter-kit/tree/v0.20.0)
+
+| Check | Result | Fee and quota |
+| --- | --- | --- |
+| C requested `ReferenceApp.run(1)` in a read-only policy preview | `InsufficientBudget` at block 34,423,767 | C had 0 PROS of sponsorship quota. |
+| A called `ReferenceApp.run(0)` | Finalized native `0x53` revert at block 34,423,792. [Receipt](https://atlantic.pharosscan.xyz/tx/0x898f224b6f5c6d0090e7bdeb8e1fff1751acac83a6251465099220010964d759) | ChallengeSponsor paid 0.000034233 PROS and reserved 0.0015 PROS. A had 0.0185 PROS of quota left. B still had 0.01 PROS. |
+| B called `ReferenceApp.run(1)` | Finalized native `0x53` success at block 34,423,833. [Control receipt](https://atlantic.pharosscan.xyz/tx/0x39e6520e57d35eb90356c8558f9b2517b895f74997c8090a48d286185a857df7) | ChallengeSponsor paid 0.000034266 PROS and reserved 0.00053477 PROS. B had 0.00946523 PROS of quota left. |
+
+Each confirmed receipt contains the matching `QuotaReserved` event. Both sender balances were unchanged, and the vault debits matched `gasUsed × effectiveGasPrice`. For the C check, replay the saved context with the kit's `previewChallengeDecision` helper, using the saved block height for the policy read. [Pinned inputs, balances, and settlement records](evidence/atlantic-step2-boundaries.json)
+
 ## Assigned-wallet verification
 
 | Case | Finalized result | Fee attribution |
