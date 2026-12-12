@@ -4,7 +4,7 @@ import { encodeFunctionData, numberToHex, parseTransaction, recoverMessageAddres
 import { generatePrivateKey, privateKeyToAccount } from "viem/accounts";
 import { onboardingAbi } from "../src/lib/contracts";
 import type { AppConfig, TransactionRecord, WalletStatus } from "../src/lib/model";
-import { decodeSignedSponsoredTransaction } from "../src/lib/native";
+import { decodeSignedSponsoredTransaction, nativeSigningHash, parseNativeFields } from "../src/lib/native";
 import { ATLANTIC_CHAIN_ID, ATLANTIC_EXPLORER, ATLANTIC_RPC, FAUCET_SPONSOR, SPONSOR_REGISTRY } from "../src/lib/network";
 
 test.use({ reducedMotion: "reduce" });
@@ -475,69 +475,126 @@ test("leaving the Guide cancels a registration that is still waiting for a quote
   expect(await attemptedBroadcast).toBeUndefined();
 });
 
-test("an extension can inspect its balance and advances to a signing-wallet prompt", async ({ page }) => {
-  const fixture = makeFixture();
-  const extension = privateKeyToAccount(generatePrivateKey()).address;
-  const config = { ...fixture.config, sponsorshipMode: "faucet-warmup", sponsorshipPayer: FAUCET_SPONSOR };
-  let walletReads = 0;
+test("a browser wallet signs the session and raw native digest, then registers", async ({ page }) => {
+  const account = privateKeyToAccount(generatePrivateKey());
+  const config = {
+    ...makeFixture().config,
+    sponsorshipMode: "faucet-warmup" as const,
+    sponsorshipPayer: FAUCET_SPONSOR,
+  };
+  const data = encodeFunctionData({ abi: onboardingAbi, functionName: "register" });
+  const quote = {
+    chainId, nonce: "0", maxPriorityFeePerGas: "0", maxFeePerGas: "1000000000", gasLimit: "175000",
+    to: config.onboarding, value: "0", data, payer: FAUCET_SPONSOR, payerData: "0x",
+  };
+  const digest = nativeSigningHash(parseNativeFields(quote));
+  const authSignature = await account.signMessage({ message });
+  const digestSignature = await account.sign({ hash: digest });
+  let broadcast: Hex | undefined;
 
-  await page.addInitScript(({ address, targetChain }) => {
-    let chain = "0x1";
+  await page.addInitScript(({ address, targetChain, auth, digestSignature: signed }) => {
+    const scope = window as Window & { __walletCalls?: { method: string; params?: unknown[] }[] };
+    scope.__walletCalls = [];
     Object.defineProperty(window, "ethereum", { value: {
-      request: ({ method }: { method: string }) => {
+      request: async ({ method, params }: { method: string; params?: unknown[] }) => {
+        scope.__walletCalls!.push({ method, params });
         switch (method) {
           case "eth_accounts":
-          case "eth_requestAccounts": return Promise.resolve([address]);
-          case "eth_chainId": return Promise.resolve(chain);
-          case "wallet_switchEthereumChain": chain = targetChain; return Promise.resolve(null);
-          default: return Promise.reject(new Error("Unsupported browser test method"));
+          case "eth_requestAccounts": return [address];
+          case "eth_chainId": return targetChain;
+          case "personal_sign": return auth;
+          case "eth_sign": return signed;
+          default: throw new Error(`Unsupported browser test method ${method}`);
         }
       },
     } });
-  }, { address: extension, targetChain: numberToHex(chainId) });
+  }, { address: account.address, targetChain: numberToHex(chainId), auth: authSignature, digestSignature });
 
   await page.route("**/api/config", (route) => route.fulfill({ json: config }));
-  await page.route("**/api/wallet?**", (route) => {
-    walletReads++;
-    const address = new URL(route.request().url()).searchParams.get("address");
-    const active = address === fixture.address;
-    return route.fulfill({ json: {
-      ...fixture.status, address, sponsorshipMode: config.sponsorshipMode, active,
-      eligibility: active ? "eligible" : "activation-required", limit: Number(active), remaining: Number(active),
-      actions: [{ id: "register", eligible: active }],
-    } });
+  await page.route("**/api/wallet?**", (route) => route.fulfill({ json: {
+    ...makeFixture().status, address: account.address, balanceWei: "0", active: true, registered: false,
+    sponsorshipMode: config.sponsorshipMode, eligibility: "eligible", limit: 1, remaining: 1,
+    actions: [{ id: "register", eligible: true }, { id: "claimBadge", eligible: false }],
+  } }));
+  await mockAuth(page, account.address);
+  await page.route("**/api/sponsor/prepare", (route) => route.fulfill({ json: {
+    transaction: quote, expiresAt: Math.floor(Date.now() / 1000) + 60,
+  } }));
+  await page.route("**/api/sponsor/broadcast", async (route) => {
+    const decoded = await decodeSignedSponsoredTransaction(route.request().postDataJSON().raw as Hex);
+    expect(decoded.sender).toBe(account.address);
+    expect(decoded.fields.data).toBe(data);
+    expect(decoded.fields.payer.toLowerCase()).toBe(FAUCET_SPONSOR.toLowerCase());
+    broadcast = decoded.hash;
+    await route.fulfill({ status: 202, json: { hash: decoded.hash } });
   });
+
   await page.goto("/demo", { waitUntil: "domcontentloaded" });
-  const optionsButton = page.getByRole("button", { name: "Other wallet options" });
-  await optionsButton.click();
-  await page.getByRole("button", { name: /View a browser wallet/ }).click();
-  await expect(page.getByRole("heading", { name: "Connect a signing wallet" })).toBeFocused();
-  await expect(currentStep(page)).toHaveText(/Join sponsorship/);
-  await openWalletDetails(page);
-  await expect(page.getByText("Wrong network", { exact: true })).toBeVisible();
-  expect(walletReads).toBe(0);
-  await page.getByRole("button", { name: "Switch to Atlantic" }).click();
-  await expect(page.getByRole("region", { name: "Your wallet", exact: true }).getByText("0 PHRS", { exact: true })).toBeVisible();
-  await page.setViewportSize({ width: 320, height: 780 });
-  await expect(page.getByRole("region", { name: "Connect a signing wallet" })).toContainText("connected for viewing only");
-  await expect(currentStep(page)).toHaveText(/Join sponsorship/);
-  await expect(page.getByRole("region", { name: "Your wallet", exact: true })).toContainText("Available after activation");
-  expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(320);
-  await expect(page.getByRole("button", { name: "Sign and register" })).toHaveCount(0);
-  await expect(page.getByRole("button", { name: "Create test wallet", exact: true })).toBeEnabled();
-  await optionsButton.click();
-  const options = page.getByRole("dialog", { name: "Connect your wallet" });
-  await expect(options.getByRole("button", { name: /Create test wallet/ })).toBeVisible();
-  await expect(options.getByRole("button", { name: /View a browser wallet/ })).toHaveCount(0);
-  await options.getByRole("button", { name: /Use saved test wallet/ }).click();
-  const keyfile = page.getByRole("dialog", { name: "Use saved test wallet" });
-  const json = await encryptKeystoreJson({ address: fixture.address, privateKey: fixture.privateKey }, password, {
-    scrypt: { N: 1024, r: 8, p: 1 },
+  await page.getByRole("button", { name: "Other wallet options" }).click();
+  await page.getByRole("button", { name: /Connect browser wallet/ }).click();
+  await expect(page.getByRole("heading", { name: "Register your wallet" })).toBeVisible();
+  await page.getByRole("button", { name: "Sign and register" }).click();
+  await expect.poll(() => Boolean(broadcast)).toBe(true);
+  const calls = await page.evaluate(() => (window as Window & {
+    __walletCalls?: { method: string; params?: unknown[] }[];
+  }).__walletCalls ?? []);
+  expect(calls.map(({ method }) => method)).toEqual(expect.arrayContaining(["personal_sign", "eth_sign"]));
+  expect(calls.find(({ method }) => method === "eth_sign")?.params).toEqual([account.address, digest]);
+});
+
+test("a prefixed-only browser signature is rejected before broadcast", async ({ page }) => {
+  const account = privateKeyToAccount(generatePrivateKey());
+  const config = {
+    ...makeFixture().config,
+    sponsorshipMode: "faucet-warmup" as const,
+    sponsorshipPayer: FAUCET_SPONSOR,
+  };
+  const data = encodeFunctionData({ abi: onboardingAbi, functionName: "register" });
+  const quote = {
+    chainId, nonce: "0", maxPriorityFeePerGas: "0", maxFeePerGas: "1000000000", gasLimit: "175000",
+    to: config.onboarding, value: "0", data, payer: FAUCET_SPONSOR, payerData: "0x",
+  };
+  const digest = nativeSigningHash(parseNativeFields(quote));
+  const authSignature = await account.signMessage({ message });
+  const prefixedSignature = await account.signMessage({ message: { raw: digest } });
+  let submitted = false;
+
+  await page.addInitScript(({ address, targetChain, auth, signed }) => {
+    Object.defineProperty(window, "ethereum", { value: {
+      request: async ({ method }: { method: string }) => {
+        switch (method) {
+          case "eth_accounts":
+          case "eth_requestAccounts": return [address];
+          case "eth_chainId": return targetChain;
+          case "personal_sign": return auth;
+          case "eth_sign": return signed;
+          default: throw new Error(`Unsupported browser test method ${method}`);
+        }
+      },
+    } });
+  }, { address: account.address, targetChain: numberToHex(chainId), auth: authSignature, signed: prefixedSignature });
+
+  await page.route("**/api/config", (route) => route.fulfill({ json: config }));
+  await page.route("**/api/wallet?**", (route) => route.fulfill({ json: {
+    ...makeFixture().status, address: account.address, balanceWei: "0", active: true, registered: false,
+    sponsorshipMode: config.sponsorshipMode, eligibility: "eligible", limit: 1, remaining: 1,
+    actions: [{ id: "register", eligible: true }, { id: "claimBadge", eligible: false }],
+  } }));
+  await mockAuth(page, account.address);
+  await page.route("**/api/sponsor/prepare", (route) => route.fulfill({ json: {
+    transaction: quote, expiresAt: Math.floor(Date.now() / 1000) + 60,
+  } }));
+  await page.route("**/api/sponsor/broadcast", async (route) => {
+    submitted = true;
+    await route.fulfill({ status: 202, json: { hash: `0x${"1".repeat(64)}` } });
   });
-  await keyfile.getByLabel("Encrypted JSON keyfile").setInputFiles({ name: "test-wallet.json", mimeType: "application/json", buffer: Buffer.from(json) });
-  await keyfile.getByLabel("Keyfile password").fill(password);
-  await keyfile.getByRole("button", { name: "Connect testnet wallet" }).click();
-  await expect(currentStep(page)).toHaveText(/Join sponsorship/);
+
+  await page.goto("/demo", { waitUntil: "domcontentloaded" });
+  await page.getByRole("button", { name: "Other wallet options" }).click();
+  await page.getByRole("button", { name: /Connect browser wallet/ }).click();
+  await page.getByRole("button", { name: "Sign and register" }).click();
+  await expect(page.locator("p.notice-error")).toContainText("prefixed message instead of the raw Pharos digest");
+  expect(submitted).toBe(false);
   await expect(page.getByRole("button", { name: "Sign and register" })).toBeEnabled();
 });
 
@@ -561,7 +618,7 @@ test("closing the wallet menu cancels a delayed extension connection", async ({ 
   await page.goto("/demo");
   await page.getByRole("button", { name: "Other wallet options" }).click();
   const dialog = page.getByRole("dialog", { name: "Connect your wallet" });
-  await dialog.getByRole("button", { name: /View a browser wallet/ }).click();
+  await dialog.getByRole("button", { name: /Connect browser wallet/ }).click();
   await expect(page.locator("html")).toHaveAttribute("data-wallet-prompt", "open");
   await page.keyboard.press("Escape");
   await expect(dialog).toBeHidden();
@@ -569,7 +626,7 @@ test("closing the wallet menu cancels a delayed extension connection", async ({ 
     window.dispatchEvent(new Event("wallet-test-approved"));
     return new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(resolve)));
   });
-  await expect(page.getByRole("heading", { name: "Create your test wallet" })).toBeVisible({ timeout: 3_000 });
+  await expect(page.getByRole("heading", { name: "Connect a signing wallet" })).toBeVisible({ timeout: 3_000 });
 });
 
 for (const acknowledgement of ["lost", "mismatched"] as const) {

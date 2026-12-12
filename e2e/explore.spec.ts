@@ -49,5 +49,5 @@ test("reduced motion shows the poster and can return to the available Guide step
   await gallery.getByRole("button", { name: "Continue in Guide" }).click();
 
   await expect(page.getByRole("tab", { name: "Guide" })).toHaveAttribute("aria-selected", "true");
-  await expect(page.getByRole("heading", { name: "Create your test wallet", exact: true })).toBeFocused();
+  await expect(page.getByRole("heading", { name: "Connect a signing wallet", exact: true })).toBeFocused();
 });

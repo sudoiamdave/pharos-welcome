@@ -119,17 +119,41 @@ function ReceiptResult({ record, status, check, inspect }: {
   );
 }
 
-function JoinStep({ check, ready, warmup, showPlayground, registration, inspect }: {
+function JoinStep({ check, ready, warmup, showPlayground, registration, inspect, connect }: {
   check: OnboardingCheck;
   ready: boolean;
   warmup: boolean;
   showPlayground: boolean;
   registration?: TransactionRecord;
   inspect: InspectReceipt;
+  connect(mode: "create" | "menu"): void;
 }) {
+  const { wallet, switchBrowserNetwork } = useWallet();
+  const [networkFeedback, setNetworkFeedback] = useState("");
   const { status, busy, readError, inFlight } = check;
   const activation = status?.activation;
   const register = status?.actions.find((action) => action.id === "register");
+
+  async function switchNetwork() {
+    try {
+      await switchBrowserNetwork();
+      setNetworkFeedback("");
+    } catch {
+      setNetworkFeedback("Switch to Pharos Atlantic Testnet in your browser wallet, then try again.");
+    }
+  }
+
+  if (check.wrongNetwork) {
+    return (
+      <GuidePanel title="Switch to Atlantic">
+        <p>Your connected wallet is on another network. Switch it to Pharos Atlantic Testnet before joining sponsorship.</p>
+        <div className="guide-actions">
+          <button type="button" className="button button-primary" onClick={() => void switchNetwork()}>Switch network</button>
+        </div>
+        {networkFeedback && <p className="notice notice-error" role="alert">{networkFeedback}</p>}
+      </GuidePanel>
+    );
+  }
 
   if (registration?.status === "pending") {
     return (
@@ -164,10 +188,12 @@ function JoinStep({ check, ready, warmup, showPlayground, registration, inspect 
       {eligible ? (
         <>
           <p>Sign once to add this address to the app’s registry on Atlantic. {warmup ? "FaucetSponsor" : "The sponsor"} can cover the fee{showPlayground ? ", and registration unlocks sponsored contract tests." : "."}</p>
+          {wallet?.kind === "browser" && <p className="guide-note">Your extension will ask you to sign the Pharos registration digest. This is the native 0x53 sender signature, not a standard transfer.</p>}
           <PayerNotice status={warmup ? status : undefined} />
           <button type="button" className="button button-primary" disabled={!!busy || inFlight} onClick={() => void check.sponsor("register")}>
             Sign and register <ArrowRight size={16} aria-hidden="true" />
           </button>
+          {wallet?.kind === "browser" && <button type="button" className="text-button" onClick={() => connect("menu")}>Use a different signing wallet</button>}
           {inFlight && <p role="status">Waiting for your earlier transaction to settle.</p>}
         </>
       ) : (
@@ -255,36 +281,6 @@ function ReceiptStep({ status, record, check, inspect, showPlayground, canRun, c
   );
 }
 
-function SigningWalletStep({ check, connect }: {
-  check: OnboardingCheck;
-  connect(mode: "create" | "menu"): void;
-}) {
-  const { switchBrowserNetwork } = useWallet();
-  const [feedback, setFeedback] = useState("");
-
-  async function switchNetwork() {
-    try {
-      await switchBrowserNetwork();
-      setFeedback("");
-    } catch {
-      setFeedback("Switch to Pharos Atlantic Testnet in your browser wallet, then try again.");
-    }
-  }
-
-  return (
-    <GuidePanel title="Connect a signing wallet">
-      <p>Your browser wallet is connected for viewing only. The Guide needs a dedicated test wallet to sign the native sponsored transaction and join sponsorship.</p>
-      {check.wrongNetwork && <p className="guide-note">Your connected wallet is on another network. Switch it to Atlantic to inspect its balance.</p>}
-      <div className="guide-actions">
-        <button className="button button-primary" type="button" onClick={() => connect("create")}>Create test wallet <ArrowRight size={17} aria-hidden="true" /></button>
-        {check.wrongNetwork && <button className="button button-secondary" type="button" onClick={() => void switchNetwork()}>Switch network</button>}
-        <button className="text-button" type="button" onClick={() => connect("menu")}>Other wallet options</button>
-      </div>
-      {feedback && <p className="notice notice-error" role="alert">{feedback}</p>}
-    </GuidePanel>
-  );
-}
-
 export function focusGuideStep(block: ScrollLogicalPosition = "start") {
   const heading = document.getElementById("guide-current");
   if (!heading?.getClientRects().length) return;
@@ -311,7 +307,7 @@ export function OnboardingGuide({ check, connect, explorer, visible, proof }: {
     ?? (submitted?.action === action ? submitted : history.find((record) => record.action === action));
   const registration = latest("register");
   const test = latest("runTest");
-  const current = !wallet ? "wallet" : wallet.kind === "browser" || !status?.registered || registration?.status === "pending" ? "join"
+  const current = !wallet ? "wallet" : !status?.registered || registration?.status === "pending" ? "join"
     : showPlayground && !test ? "test" : "receipt";
   const visibleSteps = steps.filter(({ id }) => showPlayground || id !== "test");
   const currentIndex = visibleSteps.findIndex(({ id }) => id === current);
@@ -354,19 +350,15 @@ export function OnboardingGuide({ check, connect, explorer, visible, proof }: {
       </nav>
       <div className="panel guide-flow" ref={panel}>
         {current === "wallet" && (
-          <GuidePanel title={wallet ? "Use a test wallet to continue" : "Create your test wallet"}>
-            <p>{wallet
-              ? "Your extension is connected for viewing. A test wallet created here can sign sponsored transactions on Atlantic."
-              : "Create a wallet in your browser to sign your own registration and try sponsored transactions on Atlantic."}</p>
+          <GuidePanel title="Connect a signing wallet">
+            <p>Create a test wallet in this browser, or connect a wallet extension that can sign Pharos native transactions on Atlantic.</p>
             <div className="guide-actions">
               <button className="button button-primary" type="button" onClick={() => connect("create")}>Create test wallet <ArrowRight size={17} aria-hidden="true" /></button>
               <button className="text-button" type="button" onClick={() => connect("menu")}>Other wallet options</button>
             </div>
           </GuidePanel>
         )}
-        {current === "join" && (wallet?.kind === "browser"
-          ? <SigningWalletStep check={check} connect={connect} />
-          : <JoinStep key={wallet?.address} {...{ check, ready, warmup, showPlayground, registration, inspect }} />)}
+        {current === "join" && <JoinStep key={wallet?.address} {...{ check, ready, warmup, showPlayground, registration, inspect, connect }} />}
         {current === "test" && <TestStep check={check} canRun={canRun} />}
         {current === "receipt" && <ReceiptStep {...{ status, check, inspect, showPlayground, canRun, canClaim }} record={receipt} />}
         {setupIssue && <p className="notice" role="status"><CircleAlert size={17} aria-hidden="true" /> {setupIssue}</p>}

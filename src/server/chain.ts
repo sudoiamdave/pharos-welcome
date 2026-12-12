@@ -78,6 +78,7 @@ export async function submission(chain: Runtime, raw: Hex, expected: Hex): Promi
 
 export type RawTransaction = {
   hash: Hex; from: Address; to: Address | null; input: Hex; nonce: Hex; value: Hex; type: Hex; payer?: Address;
+  gas?: Hex; gasPrice?: Hex; maxFeePerGas?: Hex; maxPriorityFeePerGas?: Hex; chainId?: Hex; accessList?: unknown[];
   blockHash?: Hex; blockNumber?: Hex; transactionIndex?: Hex;
 };
 

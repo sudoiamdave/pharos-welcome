@@ -38,7 +38,7 @@ test("the mobile landing keeps the stage still and opens the available Guide ste
   await expect(page.getByRole("heading", { name: "Activate once." })).toBeInViewport();
   await page.getByRole("link", { name: "Prepare on Atlantic" }).click();
   await expect(page).toHaveURL(/\/demo#guide-current$/);
-  await expect(page.getByRole("heading", { name: "Create your test wallet", exact: true })).toBeFocused();
+  await expect(page.getByRole("heading", { name: "Connect a signing wallet", exact: true })).toBeFocused();
 });
 
 test("the action track pages forward with keyboard controls", async ({ page }) => {

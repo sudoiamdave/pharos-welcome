@@ -12,7 +12,7 @@ test("onboarding opens an accessible wallet menu and returns focus after dismiss
   const walletMenu = page.getByRole("dialog", { name: "Connect your wallet" });
   await expect(walletMenu.getByRole("button", { name: /Create test wallet/ })).toBeVisible();
   await expect(walletMenu.getByRole("button", { name: /Use saved test wallet/ })).toBeVisible();
-  await expect(walletMenu.getByRole("button", { name: /View a browser wallet/ })).toBeVisible();
+  await expect(walletMenu.getByRole("button", { name: /Connect browser wallet/ })).toBeVisible();
   await page.keyboard.press("Escape");
   await expect(walletMenu).toBeHidden();
   await expect(connect).toBeFocused();

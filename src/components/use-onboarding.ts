@@ -4,9 +4,12 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import { isAddressEqual, keccak256, type Hex } from "viem";
 import { actionFunctions, playgroundCall } from "../lib/contracts";
 import type { ActionId, SponsorQuote, TransactionRecord, WalletStatus } from "../lib/model";
-import { parseNativeFields, signSponsoredTransaction } from "../lib/native";
+import { parseNativeFields, signSponsoredTransaction, type DigestSigner } from "../lib/native";
 import { ATLANTIC_CHAIN_ID, FAUCET_SPONSOR } from "../lib/network";
-import { ApiError, api, messageFor, signIn, useWallet, type ConnectedWallet } from "./wallet-provider";
+import {
+  ApiError, api, messageFor, sendBrowserTransaction, signBrowserDigest, signBrowserMessage, signIn, useWallet,
+  type ConnectedWallet,
+} from "./wallet-provider";
 
 type WalletSnapshot = {
   wallet: ConnectedWallet;
@@ -40,6 +43,21 @@ async function submitSponsored(raw: Hex): Promise<Hex> {
     if (error instanceof ApiError && error.status >= 400 && error.status < 500 && error.status !== 408) throw error;
   }
   throw new UnconfirmedSubmission(expectedHash);
+}
+
+function digestSigner(wallet: ConnectedWallet): DigestSigner {
+  return {
+    address: wallet.address,
+    sign: ({ hash }) => wallet.kind === "local"
+      ? wallet.signer.sign({ hash })
+      : signBrowserDigest(wallet.provider, wallet.address, hash),
+  };
+}
+
+function messageSigner(wallet: ConnectedWallet) {
+  return (message: string) => wallet.kind === "local"
+    ? wallet.signer.signMessage({ message })
+    : signBrowserMessage(wallet.provider, wallet.address, message);
 }
 
 export function useOnboarding() {
@@ -120,7 +138,7 @@ export function useOnboarding() {
   }, [address, wrongNetwork, inFlight, recoveringSubmission, refresh]);
 
   async function run(label: string, execute: (stillConnected: () => boolean) => Promise<TransactionRecord | void>) {
-    if (!wallet || wallet.kind !== "local" || submissionLocked.current) return;
+    if (!wallet || submissionLocked.current) return;
     const current = ++operationId.current;
     submissionLocked.current = true;
     auth.current?.abort();
@@ -135,7 +153,7 @@ export function useOnboarding() {
     try {
       await signIn(wallet.address, (message) => {
         if (!stillConnected()) throw new Error("Wallet disconnected.");
-        return wallet.signer.signMessage({ message });
+        return messageSigner(wallet)(message);
       }, controller.signal);
       if (!stillConnected()) return;
       const submitted = await execute(stillConnected);
@@ -172,7 +190,7 @@ export function useOnboarding() {
   }
 
   async function sweep() {
-    if (!wallet || wallet.kind !== "local" || currentSnapshot?.error || status?.activation?.phase !== "sweep"
+    if (!wallet || currentSnapshot?.error || status?.activation?.phase !== "sweep"
       || !status.activation.sweep || status.balanceWei === null) return;
     const quote = status.activation.sweep;
     await run("Signing activation transfer…", async (stillConnected) => {
@@ -185,11 +203,18 @@ export function useOnboarding() {
         || !Number.isSafeInteger(quote.nonce) || quote.nonce < 0) {
         throw new Error("Unexpected activation transfer.");
       }
-      const raw = await wallet.signer.signTransaction({
-        type: "eip1559", chainId: ATLANTIC_CHAIN_ID, nonce: quote.nonce, to: quote.to,
-        value, gas, maxFeePerGas: price, maxPriorityFeePerGas: price,
-      });
-      if (stillConnected()) await api("/api/activation/sweep", { raw });
+      if (wallet.kind === "local") {
+        const raw = await wallet.signer.signTransaction({
+          type: "eip1559", chainId: ATLANTIC_CHAIN_ID, nonce: quote.nonce, to: quote.to,
+          value, gas, maxFeePerGas: price, maxPriorityFeePerGas: price,
+        });
+        if (stillConnected()) await api("/api/activation/sweep", { raw });
+      } else {
+        const hash = await sendBrowserTransaction(wallet.provider, wallet.address, {
+          nonce: quote.nonce, to: quote.to, value, gas, maxFeePerGas: price, maxPriorityFeePerGas: price,
+        });
+        if (stillConnected()) await api("/api/activation/sweep", { hash });
+      }
     });
   }
 
@@ -198,7 +223,7 @@ export function useOnboarding() {
     const warmup = config?.sponsorshipMode === "faucet-warmup";
     const test = action === "runTest";
     const target = test ? config?.playground : config?.onboarding;
-    if (!wallet || wallet.kind !== "local" || !config?.configured || !target || !payer
+    if (!wallet || !config?.configured || !target || !payer
       || (warmup ? (action !== "register" && !test) || !isAddressEqual(payer, FAUCET_SPONSOR)
         : test || !config.sponsor || !isAddressEqual(payer, config.sponsor))
       || currentSnapshot?.error || status?.eligibility !== "eligible" || (test && (!status.registered || !status.playground?.remaining))
@@ -214,7 +239,7 @@ export function useOnboarding() {
         throw new Error("The sponsored quote did not match the chosen action.");
       }
       if (!stillConnected()) return;
-      const raw = await signSponsoredTransaction(fields, wallet.signer);
+      const raw = await signSponsoredTransaction(fields, digestSigner(wallet));
       if (!stillConnected()) return;
       const hash = await submitSponsored(raw);
       return { hash, action, wallet: wallet.address, payer: "unresolved", status: "pending", feeWei: null, blockNumber: null, timestamp: null };

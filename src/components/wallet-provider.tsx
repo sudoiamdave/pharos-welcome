@@ -1,13 +1,16 @@
 "use client";
 
 import { createContext, useCallback, useContext, useEffect, useRef, useState, type ReactNode } from "react";
-import { formatUnits, getAddress, numberToHex, type Address, type EIP1193Provider, type Hex, type PrivateKeyAccount } from "viem";
+import {
+  formatUnits, getAddress, isAddressEqual, numberToHex, parseSignature, recoverAddress, stringToHex,
+  type Address, type EIP1193Provider, type Hex, type PrivateKeyAccount,
+} from "viem";
 import { ATLANTIC_CHAIN_ID, ATLANTIC_EXPLORER, ATLANTIC_RPC } from "../lib/network";
 import type { AppConfig } from "../lib/model";
 
 export type ConnectedWallet =
   | { kind: "local"; address: Address; signer: PrivateKeyAccount }
-  | { kind: "browser"; address: Address; chainId: number };
+  | { kind: "browser"; address: Address; chainId: number; provider: EIP1193Provider };
 
 type WalletContextValue = {
   wallet: ConnectedWallet | null;
@@ -23,6 +26,98 @@ export class ApiError extends Error {
   constructor(message: string, public readonly status: number, public readonly code?: string) {
     super(message);
   }
+}
+
+export class WalletCapabilityError extends Error {}
+
+type BrowserTransaction = {
+  nonce: number;
+  to: Address;
+  value: bigint;
+  gas: bigint;
+  maxFeePerGas: bigint;
+  maxPriorityFeePerGas: bigint;
+};
+
+function rejectableMessage(error: unknown) {
+  return error && typeof error === "object" && "code" in error && error.code === 4001;
+}
+
+function unsupportedMethod(error: unknown) {
+  return error && typeof error === "object" && "code" in error && (error.code === 4200 || error.code === -32601);
+}
+
+function invalidParams(error: unknown) {
+  return error && typeof error === "object" && "code" in error && error.code === -32602;
+}
+
+export async function signBrowserMessage(provider: EIP1193Provider, address: Address, message: string): Promise<Hex> {
+  const signature = await provider.request({
+    method: "personal_sign",
+    params: [stringToHex(message), address],
+  });
+  if (typeof signature !== "string" || !/^0x[\da-f]{130}$/i.test(signature)) {
+    throw new Error("The browser wallet returned an invalid message signature.");
+  }
+  return signature as Hex;
+}
+
+export async function signBrowserDigest(provider: EIP1193Provider, address: Address, hash: Hex): Promise<Hex> {
+  const unsupported = () => new WalletCapabilityError(
+    "This wallet does not expose raw digest signing. Pharos 0x53 transactions need a raw secp256k1 signature, not a prefixed message signature.",
+  );
+  let signature: unknown;
+  try {
+    signature = await provider.request({ method: "eth_sign", params: [address, hash] });
+  } catch (error) {
+    if (rejectableMessage(error)) throw error;
+    if (invalidParams(error)) {
+      try {
+        signature = await provider.request({ method: "eth_sign", params: [hash, address] });
+      } catch (retry) {
+        if (rejectableMessage(retry)) throw retry;
+        throw unsupported();
+      }
+    }
+    if (unsupportedMethod(error)) throw unsupported();
+    throw error;
+  }
+  if (typeof signature !== "string" || !/^0x[\da-f]{130}$/i.test(signature)) {
+    throw new WalletCapabilityError("The browser wallet did not return a usable Pharos digest signature.");
+  }
+  try {
+    const recovered = await recoverAddress({ hash, signature: parseSignature(signature as Hex) });
+    if (!isAddressEqual(recovered, address)) throw new Error("Signer mismatch");
+  } catch {
+    throw new WalletCapabilityError(
+      "This wallet signed a prefixed message instead of the raw Pharos digest. Use a wallet that supports raw digest signing, or import this address through an encrypted keyfile.",
+    );
+  }
+  return signature as Hex;
+}
+
+export async function sendBrowserTransaction(
+  provider: EIP1193Provider, address: Address, transaction: BrowserTransaction,
+): Promise<Hex> {
+  const hash = await provider.request({
+    method: "eth_sendTransaction",
+    params: [{
+      from: address,
+      to: transaction.to,
+      value: numberToHex(transaction.value),
+      gas: numberToHex(transaction.gas),
+      maxFeePerGas: numberToHex(transaction.maxFeePerGas),
+      maxPriorityFeePerGas: numberToHex(transaction.maxPriorityFeePerGas),
+      nonce: numberToHex(transaction.nonce),
+      chainId: numberToHex(ATLANTIC_CHAIN_ID),
+      type: "0x2",
+      accessList: [],
+    }],
+  });
+  if (typeof hash !== "string" || !/^0x[\da-f]{64}$/i.test(hash)) {
+    throw new Error("The browser wallet did not return a transaction hash.");
+  }
+  return hash as Hex;
 }
 
 const authPaths = new Set(["/api/auth/challenge", "/api/auth/logout", "/api/auth/session"]);
@@ -122,6 +217,7 @@ export async function signIn(address: Address, sign: (message: string) => Promis
 
 export function messageFor(error: unknown) {
   if (error instanceof ApiError) return error.message;
+  if (error instanceof WalletCapabilityError) return error.message;
   if (error && typeof error === "object" && "code" in error && error.code === 4001) return "The request was declined in your wallet.";
   return "This step could not complete. Check your wallet and try again.";
 }
@@ -179,9 +275,10 @@ export function WalletProvider({ children }: { children: ReactNode }) {
 
   const connectBrowser = useCallback(async (stillRequested: () => boolean) => {
     const current = ++generation.current;
-    const account = await getBrowserAccount(injectedProvider());
+    const provider = injectedProvider();
+    const account = await getBrowserAccount(provider);
     if (current !== generation.current || !stillRequested()) return false;
-    setWallet({ kind: "browser", ...account });
+    setWallet({ kind: "browser", ...account, provider });
     return true;
   }, []);
 
@@ -190,7 +287,7 @@ export function WalletProvider({ children }: { children: ReactNode }) {
     const provider = injectedProvider();
     await switchAtlantic(provider);
     const account = await getBrowserAccount(provider, false);
-    if (current === generation.current) setWallet({ kind: "browser", ...account });
+    if (current === generation.current) setWallet({ kind: "browser", ...account, provider });
   }, []);
 
   const disconnect = useCallback(() => {

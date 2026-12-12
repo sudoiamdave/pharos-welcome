@@ -166,7 +166,7 @@ export function WalletDialog({ open, onClose, onConnected, signingOnly = false, 
       <h2 id="wallet-dialog-title">{title}</h2>
       {mode === "menu" ? (
         <>
-          <p className="muted">Choose a dedicated Atlantic test wallet to sign sponsored actions.</p>
+          <p className="muted">Choose a dedicated Atlantic test wallet, or connect an extension that can sign native Pharos transactions.</p>
           <div className="wallet-options">
             <button type="button" onClick={() => choose("create")} disabled={busy}>
               <span className="action-icon"><Plus size={19} aria-hidden="true" /></span>
@@ -180,7 +180,7 @@ export function WalletDialog({ open, onClose, onConnected, signingOnly = false, 
             </button>
             {!signingOnly && <button type="button" onClick={viewBrowser} disabled={busy}>
               <span className="action-icon"><WalletCards size={19} aria-hidden="true" /></span>
-              <span><strong>View a browser wallet</strong><small>Check a wallet extension’s balance and activity in view-only mode.</small></span>
+              <span><strong>Connect browser wallet</strong><small>Sign with an extension on Atlantic. It must support raw digest signing.</small></span>
               <ArrowUpRight size={16} aria-hidden="true" />
             </button>}
           </div>

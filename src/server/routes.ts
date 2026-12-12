@@ -3,7 +3,7 @@ import { after } from "next/server";
 import { runtime as chainRuntime } from "./chain";
 import { context, deployment, publicSettings, requireDeployment, settings, type Deployment } from "./config";
 import type { Database } from "./db";
-import { activationStatus, enroll, submitSweep } from "./enrollment";
+import { activationStatus, enroll, submitSweep, submitSweepHash } from "./enrollment";
 import { addressInput, ApiError, endpoint, hexInput, input, json, limitRequests, validOrigin } from "./http";
 import { adminData, runSync, transactionRecord } from "./indexer";
 import { createChallenge, endSession, requireSession, sessionCookie, startSession } from "./session";
@@ -106,8 +106,15 @@ export function sweepPost(request: Request) {
     const wallet = await requireSession(db, request);
     await limitRequests(db, "sweep", wallet, 12);
     const deployed = requireDeployment(config);
-    const { raw } = await input(request);
-    const result = await submitSweep(db, chainRuntime(deployed), wallet, hexInput(raw, 1024));
+    const body = await input(request);
+    const raw = body.raw === undefined ? undefined : hexInput(body.raw, 1024);
+    const hash = body.hash === undefined ? undefined : hexInput(body.hash, 32, 32);
+    if ((raw === undefined) === (hash === undefined)) {
+      throw new ApiError(400, "invalid_sweep", "Submit the signed activation transfer or its transaction hash.");
+    }
+    const result = hash
+      ? await submitSweepHash(db, chainRuntime(deployed), wallet, hash)
+      : await submitSweep(db, chainRuntime(deployed), wallet, raw!);
     scheduleSync(db, deployed);
     return json(result, { status: 202 });
   });

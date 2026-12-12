@@ -273,6 +273,64 @@ export async function submitSweep(db: Database, chain: Runtime, wallet: Address,
   return { hash };
 }
 
+function quantity(value: Hex | undefined, name: string): bigint {
+  if (typeof value !== "string" || !/^0x[\da-f]+$/i.test(value)) {
+    throw new ApiError(400, "invalid_sweep", `The activation transfer is missing ${name}.`);
+  }
+  return BigInt(value);
+}
+
+async function verifySweepHash(chain: Runtime, wallet: Address, hash: Hex, sweep: Sweep) {
+  let transaction = await rawTransaction(chain, hash);
+  for (let attempt = 0; !transaction && attempt < 5; attempt++) {
+    await new Promise((resolve) => setTimeout(resolve, 300));
+    transaction = await rawTransaction(chain, hash);
+  }
+  if (!transaction) {
+    throw new ApiError(409, "sweep_not_visible", "Atlantic has not reported the activation transfer yet. Try again.");
+  }
+  const price = BigInt(sweep.priceWei);
+  let matches = false;
+  try {
+    matches = isHash(transaction.hash) && transaction.hash.toLowerCase() === hash.toLowerCase()
+      && isAddressEqual(transaction.from, wallet) && transaction.type === "0x2"
+      && !!transaction.to && isAddressEqual(transaction.to, sweep.to)
+      && (transaction.input ?? "0x") === "0x"
+      && Number(quantity(transaction.chainId, "chainId")) === ATLANTIC_CHAIN_ID
+      && quantity(transaction.nonce, "nonce") === BigInt(sweep.nonce)
+      && quantity(transaction.gas, "gas") === BigInt(sweep.gas)
+      && quantity(transaction.maxFeePerGas, "maxFeePerGas") === price
+      && quantity(transaction.maxPriorityFeePerGas, "maxPriorityFeePerGas") === price
+      && quantity(transaction.value, "value") === BigInt(sweep.valueWei)
+      && !transaction.accessList?.length;
+  } catch {
+    matches = false;
+  }
+  if (!matches) {
+    throw new ApiError(400, "invalid_sweep", "The browser wallet sent a transfer that does not match the activation quote.");
+  }
+}
+
+export async function submitSweepHash(db: Database, chain: Runtime, wallet: Address, hash: Hex) {
+  await checkChain(chain);
+  const row = await load(db, chain, wallet);
+  if (!row?.sweep || !row.funded) throw new ApiError(409, "no_sweep", "Wait for the activation grant to confirm.");
+  const quoted = JSON.parse(row.sweep) as Sweep;
+  if (row.sweep_hash) {
+    if (row.sweep_hash === hash) return { hash };
+    throw new ApiError(409, "sweep_in_progress", "The activation transfer is already in progress.");
+  }
+  await verifySweepHash(chain, wallet, hash, quoted);
+  const updated = await db.collection<Enrollment>("enrollment").updateOne(
+    { network: row.network, wallet, sweep_hash: null, sweep: row.sweep },
+    { $set: { sweep_hash: hash, sweep_raw: null } },
+  );
+  if (!updated.matchedCount && (await load(db, chain, wallet))?.sweep_hash !== hash) {
+    throw new ApiError(409, "sweep_in_progress", "Review the latest activation state and try again.");
+  }
+  return { hash };
+}
+
 async function requestSweep(db: Database, chain: Runtime, enrollment: Enrollment): Promise<ActivationState> {
   const wallet = enrollment.wallet;
   const funding = await operation(db, chain, wallet, fundingPurpose(chain));
@@ -374,10 +432,11 @@ async function progressEnrollment(db: Database, chain: Runtime, lease: SyncLease
       return;
     }
     const { sweep_raw: raw, sweep_hash: hash } = row;
-    if (!raw || !hash) return;
+    if (!hash) return;
     const swept = await receiptState(chain, hash, head);
     if (swept === "failed") return finish(2);
     if (swept === "pending") {
+      if (!raw) return;
       lease.signal.throwIfAborted();
       const sent = await submission(chain, raw, hash);
       if (sent === "refused" && !await rawTransaction(chain, hash) && !await rawReceipt(chain, hash)) {

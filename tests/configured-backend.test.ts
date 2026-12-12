@@ -13,7 +13,7 @@ import { parseVoucherData, voucherTypedData } from "../src/lib/voucher";
 import { runtime, type Runtime } from "../src/server/chain";
 import { deployment, settings } from "../src/server/config";
 import { closeDatabase } from "../src/server/db";
-import { activationStatus, enroll, submitSweep } from "../src/server/enrollment";
+import { activationStatus, enroll, submitSweep, submitSweepHash } from "../src/server/enrollment";
 import { runSync, transactionRecord } from "../src/server/indexer";
 import { enrollPost } from "../src/server/routes";
 import { createChallenge, sessionCookie, startSession } from "../src/server/session";
@@ -46,6 +46,7 @@ type RpcCall = { id: number; method: string; params?: unknown[] };
 class Fixture {
   accounts = new Map<Address, Account>();
   receipts = new Map<Hex, object>();
+  transactions = new Map<Hex, object>();
   code = new Map<Address, Hex>();
   unavailableQuotas = new Set<Address>();
   submitted: Hex[] = [];
@@ -81,6 +82,12 @@ class Fixture {
     const serializedTransaction = raw as TransactionSerializedEIP1559;
     const tx = parseTransaction(serializedTransaction);
     const from = await recoverTransactionAddress({ serializedTransaction });
+    this.transactions.set(hash, {
+      hash, from, to: tx.to, input: tx.data ?? "0x", nonce: numberToHex(tx.nonce ?? 0),
+      value: numberToHex(tx.value ?? 0n), type: "0x2", chainId: numberToHex(tx.chainId ?? ATLANTIC_CHAIN_ID),
+      gas: numberToHex(tx.gas ?? 0n), maxFeePerGas: numberToHex(tx.maxFeePerGas ?? tx.gasPrice ?? 0n),
+      maxPriorityFeePerGas: numberToHex(tx.maxPriorityFeePerGas ?? 0n), accessList: [],
+    });
     const sender = this.account(from);
     if (tx.nonce !== sender.nonce || !tx.to) throw new Error("invalid fixture nonce");
     sender.nonce++;
@@ -146,7 +153,7 @@ class Fixture {
       case "eth_getBalance": return numberToHex(this.account(arg).balance);
       case "eth_getTransactionCount": return numberToHex(this.account(arg).nonce);
       case "eth_getTransactionReceipt": return this.receipts.get(arg) ?? null;
-      case "eth_getTransactionByHash": return this.receipts.get(arg) ?? null;
+      case "eth_getTransactionByHash": return this.transactions.get(arg) ?? this.receipts.get(arg) ?? null;
       case "eth_getLogs": return [];
       case "eth_sendRawTransaction": return this.transfer(arg);
       case "eth_call": {
@@ -455,6 +462,30 @@ describe("configured native sponsorship (fixture RPC)", () => {
     });
     expect(await db.collection("enrollment").countDocuments()).toBe(0);
     expect(fixture.submitted).toEqual([]);
+  });
+
+  it("accepts the browser-sent activation sweep by hash after validating the wallet transfer", async () => {
+    usePublicWarmup();
+    fixture.locked = 0n;
+    expect(await enroll(db, chain, a.address)).toEqual({ phase: "funding" });
+    expect(await runSync(db, chain.config)).toBe("complete");
+    const activation = await activationStatus(db, chain, a.address);
+    expect(activation).toMatchObject({ phase: "sweep" });
+    const sweep = activation!.sweep!;
+    const raw = await a.signTransaction({
+      type: "eip1559", chainId: ATLANTIC_CHAIN_ID, nonce: sweep.nonce, to: sweep.to,
+      value: BigInt(sweep.valueWei), gas: BigInt(sweep.gas),
+      maxFeePerGas: BigInt(sweep.priceWei), maxPriorityFeePerGas: BigInt(sweep.priceWei),
+    });
+    // This is the browser wallet's eth_sendTransaction result: Atlantic now
+    // exposes the exact transfer, but the server never sees its raw bytes.
+    const hash = await fixture.transfer(raw);
+    expect(await submitSweepHash(db, chain, a.address, hash)).toEqual({ hash });
+    expect(await submitSweepHash(db, chain, a.address, hash)).toEqual({ hash });
+    expect(await activationStatus(db, chain, a.address)).toMatchObject({ phase: "enrolling", sweepHash: hash });
+    expect(await runSync(db, chain.config)).toBe("complete");
+    expect(await activationStatus(db, chain, a.address)).toMatchObject({ phase: "complete", sweepHash: hash });
+    expect(await walletStatus(db, chain, a.address)).toMatchObject({ balanceWei: "0", eligibility: "eligible" });
   });
 
   it("reserves one public grant concurrently and frees the reservation once its transfer is reflected in the balance", async () => {
