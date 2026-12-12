@@ -1,6 +1,6 @@
 {
   "chainId": 688689,
-  "finalizedBlock": "34405112",
+  "finalizedBlock": "34506658",
   "contracts": [
     {
       "name": "WelcomeOnboarding",
@@ -40,15 +40,15 @@
     },
     {
       "name": "SponsoredPlayground",
-      "address": "0xc711802d785cce0a0b8a5185a02579c5f2af2a67",
-      "transactionHash": "0x4debb44d065bbfb75b7331a8b8d40926e97491e7fa31755e517021732d23ebb9",
-      "blockNumber": "34404837",
-      "blockHash": "0x167eed01ca4dbd3b00c4b1701859330b87ba6900f092a2dc1301da188ad90594",
-      "feeWei": "207028000000000",
-      "creationInputHash": "0x8ce0bb9b895b81a12c4666aa8ecaec9156dfd1e8e2f895498ae681ff18c53831",
-      "deployedCodeHash": "0x4686a1a31eaa9e2331f593d0544b8b6aec7f3da5e5ba32b3bbe2ea4735986b60",
-      "transactionUrl": "https://atlantic.pharosscan.xyz/tx/0x4debb44d065bbfb75b7331a8b8d40926e97491e7fa31755e517021732d23ebb9",
-      "addressUrl": "https://atlantic.pharosscan.xyz/address/0xc711802d785cce0a0b8a5185a02579c5f2af2a67"
+      "address": "0x75eee9a3cee423cf2e92435c27e2cb5d89a3dcad",
+      "transactionHash": "0xb6123c97e5b6afaa91e61443a9b4918e17d22d72627b936ef7d992e11a1cbd69",
+      "blockNumber": "34506529",
+      "blockHash": "0x51d6c87c8a12efb8f4d4665180fcc441d5da60e0e25f2f0cbbdd88b6ec5adeac",
+      "feeWei": "210314000000000",
+      "creationInputHash": "0xb896d169722972b2d170054c6052dae1c57b68e12888a51bf6dce50aa7541758",
+      "deployedCodeHash": "0x1a0fa4372a7dcca833aa3b7621ff7b1edddb065f0fa552a8019c6c8e503ec439",
+      "transactionUrl": "https://atlantic.pharosscan.xyz/tx/0xb6123c97e5b6afaa91e61443a9b4918e17d22d72627b936ef7d992e11a1cbd69",
+      "addressUrl": "https://atlantic.pharosscan.xyz/address/0x75eee9a3cee423cf2e92435c27e2cb5d89a3dcad"
     }
   ]
 }

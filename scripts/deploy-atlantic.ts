@@ -46,7 +46,7 @@ function recordStep(path: string, manifest: Deployment, name: string, hash: Hash
   return next;
 }
 
-async function deployPlayground() {
+async function deployPlayground(force = false) {
   const manifest = loadDeployment();
   requireThat(manifest?.onboarding, "Deploy WelcomeOnboarding first");
   const { onboarding } = manifest;
@@ -54,8 +54,8 @@ async function deployPlayground() {
   requireThat(sameAddress(owner.address, manifest.owner), "Use the existing Atlantic deployment owner");
   const { publicClient: client } = await connectAtlantic({ batch: true, timeout: 35_000 });
   const path = deploymentPath();
-  const deployed = manifest.transactions.playgroundDeploy;
-  if (deployed && manifest.playground) {
+  const deployed = force ? undefined : manifest.transactions.playgroundDeploy;
+  if (!force && deployed && manifest.playground) {
     const receipt = await receiptFor(client, deployed);
     requireThat(receipt.status === "0x1" && sameAddress(receipt.from, owner.address)
       && sameAddress(receipt.contractAddress, manifest.playground), "Saved playground deployment does not match its receipt");
@@ -70,7 +70,7 @@ async function deployPlayground() {
   await client.readContract({ address: onboarding, abi: onboardingAbi, functionName: "registered", args: [owner.address] });
   const intent = { data: encodeDeployData({ ...foundryArtifact("SponsoredPlayground"), args: [onboarding] }) };
   const receipt = await completeDeploymentStep({
-    client, path, name: "playgroundDeploy", owner: owner.address, intent, saved: deployed,
+    client, path, name: "playgroundDeploy", owner: owner.address, intent, saved: deployed, restart: force,
     sign: () => signOrdinaryTransaction(client, owner, intent),
     record: async (hash, result) => {
       const playground = result.contractAddress;
@@ -88,9 +88,10 @@ async function deployPlayground() {
 
 async function deploy() {
   const [mode, ...extra] = process.argv.slice(2);
-  requireThat(!extra.length && (mode === undefined || mode === "--contracts-only" || mode === "--configure-only" || mode === "--playground"),
-    "Use deploy:atlantic with no arguments, --contracts-only, --configure-only or --playground");
-  if (mode === "--playground") return deployPlayground();
+  const forcePlayground = mode === "--playground" && extra.length === 1 && extra[0] === "--force";
+  requireThat(forcePlayground || (!extra.length && (mode === undefined || mode === "--contracts-only" || mode === "--configure-only" || mode === "--playground")),
+    "Use deploy:atlantic with no arguments, --contracts-only, --configure-only, --playground or --playground --force");
+  if (mode === "--playground") return deployPlayground(forcePlayground);
   const contractsOnly = mode === "--contracts-only";
   const configureOnly = mode === "--configure-only";
   const fundVault = mode === undefined;

@@ -50,19 +50,21 @@ async function checkSignedIntent(raw: string, owner: Address, intent: Transactio
   return serializedTransaction;
 }
 
-export async function completeDeploymentStep({ client, path, name, owner, intent, saved, sign, record }: {
+export async function completeDeploymentStep({ client, path, name, owner, intent, saved, restart, sign, record }: {
   client: AtlanticConnection["publicClient"];
   path: string;
   name: string;
   owner: Address;
   intent: TransactionIntent;
   saved?: Hash;
+  restart?: boolean;
   sign: () => Promise<Hex>;
   record: (hash: Hash, receipt: Receipt) => void | Promise<void>;
 }) {
   const pendingPath = pendingDeploymentPath(path, name);
-  const savedRaw = existsSync(pendingPath) ? readFileSync(pendingPath, "utf8").trim() : undefined;
-  let hash = saved?.toLowerCase() as Hash | undefined;
+  if (restart && existsSync(pendingPath)) unlinkSync(pendingPath);
+  const savedRaw = !restart && existsSync(pendingPath) ? readFileSync(pendingPath, "utf8").trim() : undefined;
+  let hash = restart ? undefined : saved?.toLowerCase() as Hash | undefined;
   if (!hash || savedRaw !== undefined) {
     const raw = await checkSignedIntent(savedRaw ?? await sign(), owner, intent, name);
     const expected = keccak256(raw);

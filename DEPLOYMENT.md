@@ -9,9 +9,9 @@ Use Atlantic testnet wallets under your control. The CLI defaults to the officia
 | WelcomeSponsor | [`0x45fc05647810e97054a80b0d1f878d644b4ace08`](https://atlantic.pharosscan.xyz/address/0x45fc05647810e97054a80b0d1f878d644b4ace08) | [Block 34190545](https://atlantic.pharosscan.xyz/tx/0xacf232bffab9c72d8a2cd687663ed178f94f341a4e0d571db3bfb09394044e05) |
 | WelcomeOnboarding | [`0xcd898ad71787c932c1ebe00ed1d20de3eeae7aca`](https://atlantic.pharosscan.xyz/address/0xcd898ad71787c932c1ebe00ed1d20de3eeae7aca) | [Block 34190528](https://atlantic.pharosscan.xyz/tx/0x5bbb6a98e029bae26a305f2a58412f5f6526cf737a53c135225c9a8cf36371b0) |
 | BoundaryFixture | [`0xe82128e45d0550aa7bf78f61f0a5a9c8ad73b3e6`](https://atlantic.pharosscan.xyz/address/0xe82128e45d0550aa7bf78f61f0a5a9c8ad73b3e6) | [Block 34190537](https://atlantic.pharosscan.xyz/tx/0xb9c6c7a76704b904f56c26f9cccf16f056634485d7cb619ae98a857d4e1c9082) |
-| SponsoredPlayground | [`0xc711802d785cce0a0b8a5185a02579c5f2af2a67`](https://atlantic.pharosscan.xyz/address/0xc711802d785cce0a0b8a5185a02579c5f2af2a67) | [Block 34404837](https://atlantic.pharosscan.xyz/tx/0x4debb44d065bbfb75b7331a8b8d40926e97491e7fa31755e517021732d23ebb9) |
+| SponsoredPlayground | [`0x75eee9a3cee423cf2e92435c27e2cb5d89a3dcad`](https://atlantic.pharosscan.xyz/address/0x75eee9a3cee423cf2e92435c27e2cb5d89a3dcad) | [Block 34506529](https://atlantic.pharosscan.xyz/tx/0xb6123c97e5b6afaa91e61443a9b4918e17d22d72627b936ef7d992e11a1cbd69) |
 
-The deployments finalized in ordinary transactions using the official public RPC. `forge build && npm run verify:contracts` matched all four deployments to the source build. PharosScan published source for WelcomeSponsor, WelcomeOnboarding, and BoundaryFixture. The SponsoredPlayground source submission returned HTTP 403. [Receipt and bytecode evidence](evidence/atlantic-deployments.json) · [SocialScan verification API](https://thehemera.gitbook.io/explorer-api/verify-smart-contract/verify-smart-contract/verify-with-socialscan-api)
+The deployments finalized in ordinary transactions using the official public RPC. `forge build && npm run verify:contracts` matched all four deployments to the source build. PharosScan published source for WelcomeSponsor, WelcomeOnboarding, and BoundaryFixture. The earlier SponsoredPlayground source submission returned HTTP 403; the current audit-hardened deployment at the address above is bytecode-verified against this build. [Receipt and bytecode evidence](evidence/atlantic-deployments.json) · [SocialScan verification API](https://thehemera.gitbook.io/explorer-api/verify-smart-contract/verify-smart-contract/verify-with-socialscan-api)
 
 ## Confirmed sponsor configuration
 
@@ -61,17 +61,11 @@ npm run deploy:atlantic -- --playground
 npm run verify:contracts
 ```
 
-The deploy command binds `SponsoredPlayground` to the manifest's `WelcomeOnboarding`, waits for finality, and records `playground` and `transactions.playgroundDeploy` in the manifest. The verifier compares the finalized creation input, including the onboarding constructor argument, and runtime bytecode against the Foundry build. It masks compiler-declared immutable positions in the runtime comparison. [Deployment manifest](deployments/atlantic.json) · [Playground checks](TEST_REPORT.md#playground-checks)
+Use `npm run deploy:atlantic -- --playground --force` after a `SponsoredPlayground` source change. The force path ignores the saved deployment hash and any pending journal for that step, signs a new creation transaction, and records the new address and hash in the manifest. Reusing the default command remains safe when the source is unchanged.
 
-New playground deployments require an onboarding address with deployed code. The checked-in manifest references a playground built before that constructor check. To verify the published deployment, compile the original source in a separate checkout and point the verifier at its artifacts.
+The deploy command binds `SponsoredPlayground` to the manifest's `WelcomeOnboarding`, waits for finality, and records `playground` and `transactions.playgroundDeploy` in the manifest. The verifier compares the finalized creation input, including the onboarding constructor argument, and runtime bytecode against the Foundry build. It masks compiler-declared immutable positions in the runtime comparison. [Deployment manifest](deployments/atlantic.json)
 
-```sh
-historical_dir="$(mktemp -d)"
-git worktree add --detach "$historical_dir/source" af80e22280ca245a184dc23dedda4c909ab61f18
-(cd "$historical_dir/source" && npm ci && forge build)
-ATLANTIC_ARTIFACTS_DIR="$historical_dir/source/out" \
-  ATLANTIC_EVIDENCE_DIR="$historical_dir/evidence" npm run verify:contracts
-```
+New playground deployments require an onboarding address with deployed code. The current manifest references the constructor-checked deployment at `0x75eee9a3cee423cf2e92435c27e2cb5d89a3dcad`. The earlier `0xc711802d785cce0a0b8a5185a02579c5f2af2a67` deployment and its receipts remain historical evidence.
 
 The command below reproduces fee attribution and the `0 → 1 → 2` on-chain counter increments for the recorded zero-PHRS wallet. Substitute your own registration and first two test hashes when reproducing with a new wallet.
 

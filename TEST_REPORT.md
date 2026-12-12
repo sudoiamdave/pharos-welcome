@@ -40,6 +40,17 @@ The post-remediation review found two more recovery gaps, both fixed here.
 | `npm run build` | Next.js production build and TypeScript checking passed. |
 | `npm run test:e2e -- --workers=1` | All 30 Chromium tests passed serially. A six-worker run had one menu-focus timing failure that passed alone and in the serial suite. |
 | `npm audit --audit-level=moderate` | Reported zero vulnerabilities. |
+| `npm run verify:contracts` | Matched the current creation input and runtime bytecode of all four deployments, including the audit-hardened `SponsoredPlayground` at `0x75eee9a3cee423cf2e92435c27e2cb5d89a3dcad` in block 34,506,529. [Deployment evidence](evidence/atlantic-deployments.json) |
+| `npm run verify:atlantic -- --assigned-proof ...` | Re-verified the recorded Account A application revert, Account C direct policy denial, Account B successful control, FaucetSponsor fee settlement, and unchanged A/B/C quotas against the public RPC. [Assigned-wallet evidence](evidence/atlantic-assigned-comparison.json) |
+
+### Boundary submission criteria
+
+| Requirement | Result |
+| --- | --- |
+| Boundary-verification script | `scripts/verify-atlantic.ts --assigned-proof` reads the three finalized receipts, payer approvals, sender balances, registry debits, and historical quota snapshots from the public RPC. |
+| Two boundary cases with confirmed receipts | Account A's application revert finalized with status `0x0` while FaucetSponsor paid the fee. Account C's direct `willPay` call returned `false`, emitted no approval, and paid its own fee. |
+| Account B control | Account B's sponsored fixture call finalized with status `0x1`, emitted the `Recorded` event for B and value 1, and left B's one reserved WelcomeSponsor attempt usable. |
+| Independent reproduction | The command and all three hashes are documented in [DEPLOYMENT.md](DEPLOYMENT.md#verify-the-assigned-wallet-receipts). The rerun completed successfully and rewrote the evidence file from public-chain state. |
 
 Changed files: `contracts/SponsoredPlayground.sol`, `test/SponsoredPlayground.t.sol`, `src/components/{admin-console,use-onboarding,wallet-dialog,wallet-provider}.tsx`, `src/lib/{model,native}.ts`, `src/server/{chain,config,db,enrollment,http,indexer,operations,sponsorship}.ts`, `scripts/{atlantic,check-deployments,deploy-atlantic,deployment-step,verify-atlantic}.ts`, `tests/{atlantic-cli,backend-routes,backend,client-api,configured-backend,indexer,native}.test.ts`, `e2e/{admin-review,wallet-flow}.spec.ts`, `DEPLOYMENT.md`, and this report.
 
