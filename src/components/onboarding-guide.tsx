@@ -255,6 +255,36 @@ function ReceiptStep({ status, record, check, inspect, showPlayground, canRun, c
   );
 }
 
+function SigningWalletStep({ check, connect }: {
+  check: OnboardingCheck;
+  connect(mode: "create" | "menu"): void;
+}) {
+  const { switchBrowserNetwork } = useWallet();
+  const [feedback, setFeedback] = useState("");
+
+  async function switchNetwork() {
+    try {
+      await switchBrowserNetwork();
+      setFeedback("");
+    } catch {
+      setFeedback("Switch to Pharos Atlantic Testnet in your browser wallet, then try again.");
+    }
+  }
+
+  return (
+    <GuidePanel title="Connect a signing wallet">
+      <p>Your browser wallet is connected for viewing only. The Guide needs a dedicated test wallet to sign the native sponsored transaction and join sponsorship.</p>
+      {check.wrongNetwork && <p className="guide-note">Your connected wallet is on another network. Switch it to Atlantic to inspect its balance.</p>}
+      <div className="guide-actions">
+        <button className="button button-primary" type="button" onClick={() => connect("create")}>Create test wallet <ArrowRight size={17} aria-hidden="true" /></button>
+        {check.wrongNetwork && <button className="button button-secondary" type="button" onClick={() => void switchNetwork()}>Switch network</button>}
+        <button className="text-button" type="button" onClick={() => connect("menu")}>Other wallet options</button>
+      </div>
+      {feedback && <p className="notice notice-error" role="alert">{feedback}</p>}
+    </GuidePanel>
+  );
+}
+
 export function focusGuideStep(block: ScrollLogicalPosition = "start") {
   const heading = document.getElementById("guide-current");
   if (!heading?.getClientRects().length) return;
@@ -273,7 +303,6 @@ export function OnboardingGuide({ check, connect, explorer, visible, proof }: {
   const { status, history, wrongNetwork, busy, error, readError, submitted } = check;
   const warmup = config?.sponsorshipMode === "faucet-warmup";
   const showPlayground = warmup && !!config.playground;
-  const signingWallet = wallet?.kind === "local";
   const ready = !!config?.configured && !!status?.configured && !readError;
   const canSpend = ready && status.active && status.eligibility === "eligible" && (!status.activation || status.activation.phase === "complete");
   const canRun = canSpend && !!status.playground?.remaining && !!status.actions.find((action) => action.id === "runTest")?.eligible;
@@ -282,7 +311,7 @@ export function OnboardingGuide({ check, connect, explorer, visible, proof }: {
     ?? (submitted?.action === action ? submitted : history.find((record) => record.action === action));
   const registration = latest("register");
   const test = latest("runTest");
-  const current = !signingWallet ? "wallet" : !status?.registered || registration?.status === "pending" ? "join"
+  const current = !wallet ? "wallet" : wallet.kind === "browser" || !status?.registered || registration?.status === "pending" ? "join"
     : showPlayground && !test ? "test" : "receipt";
   const visibleSteps = steps.filter(({ id }) => showPlayground || id !== "test");
   const currentIndex = visibleSteps.findIndex(({ id }) => id === current);
@@ -335,7 +364,9 @@ export function OnboardingGuide({ check, connect, explorer, visible, proof }: {
             </div>
           </GuidePanel>
         )}
-        {current === "join" && <JoinStep key={wallet?.address} {...{ check, ready, warmup, showPlayground, registration, inspect }} />}
+        {current === "join" && (wallet?.kind === "browser"
+          ? <SigningWalletStep check={check} connect={connect} />
+          : <JoinStep key={wallet?.address} {...{ check, ready, warmup, showPlayground, registration, inspect }} />)}
         {current === "test" && <TestStep check={check} canRun={canRun} />}
         {current === "receipt" && <ReceiptStep {...{ status, check, inspect, showPlayground, canRun, canClaim }} record={receipt} />}
         {setupIssue && <p className="notice" role="status"><CircleAlert size={17} aria-hidden="true" /> {setupIssue}</p>}

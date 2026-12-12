@@ -475,7 +475,7 @@ test("leaving the Guide cancels a registration that is still waiting for a quote
   expect(await attemptedBroadcast).toBeUndefined();
 });
 
-test("an extension can inspect its balance and the Guide keeps its signing-wallet step available", async ({ page }) => {
+test("an extension can inspect its balance and advances to a signing-wallet prompt", async ({ page }) => {
   const fixture = makeFixture();
   const extension = privateKeyToAccount(generatePrivateKey()).address;
   const config = { ...fixture.config, sponsorshipMode: "faucet-warmup", sponsorshipPayer: FAUCET_SPONSOR };
@@ -511,15 +511,16 @@ test("an extension can inspect its balance and the Guide keeps its signing-walle
   const optionsButton = page.getByRole("button", { name: "Other wallet options" });
   await optionsButton.click();
   await page.getByRole("button", { name: /View a browser wallet/ }).click();
-  await expect(page.getByRole("heading", { name: "Use a test wallet to continue" })).toBeFocused();
+  await expect(page.getByRole("heading", { name: "Connect a signing wallet" })).toBeFocused();
+  await expect(currentStep(page)).toHaveText(/Join sponsorship/);
   await openWalletDetails(page);
   await expect(page.getByText("Wrong network", { exact: true })).toBeVisible();
   expect(walletReads).toBe(0);
   await page.getByRole("button", { name: "Switch to Atlantic" }).click();
   await expect(page.getByRole("region", { name: "Your wallet", exact: true }).getByText("0 PHRS", { exact: true })).toBeVisible();
   await page.setViewportSize({ width: 320, height: 780 });
-  await expect(page.getByRole("region", { name: "Use a test wallet to continue" })).toContainText("Your extension is connected for viewing.");
-  await expect(currentStep(page)).toHaveText(/Wallet/);
+  await expect(page.getByRole("region", { name: "Connect a signing wallet" })).toContainText("connected for viewing only");
+  await expect(currentStep(page)).toHaveText(/Join sponsorship/);
   await expect(page.getByRole("region", { name: "Your wallet", exact: true })).toContainText("Available after activation");
   expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(320);
   await expect(page.getByRole("button", { name: "Sign and register" })).toHaveCount(0);
