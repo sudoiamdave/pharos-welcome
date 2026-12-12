@@ -74,6 +74,32 @@ test("an owner can sign out and return focus to the connection button", async ({
   await expect(page.getByRole("button", { name: "Connect owner wallet" })).toBeFocused();
 });
 
+test("a delayed admin refresh cannot replace newer dashboard data", async ({ page }) => {
+  await connectOwner(page);
+  const refresh = page.getByRole("button", { name: "Refresh data" });
+  await expect(refresh).toBeVisible();
+
+  let sendOlder!: () => void;
+  const older = new Promise<void>((resolve) => { sendOlder = resolve; });
+  let reads = 0;
+  await page.route("**/api/admin", async (route) => {
+    const first = ++reads === 1;
+    if (first) await older;
+    await route.fulfill({ json: { ...data, finalizedBlock: first ? "41" : "42" } });
+  });
+
+  await refresh.click();
+  await expect.poll(() => reads).toBe(1);
+  await refresh.click();
+  await expect(page.getByText("42", { exact: true })).toBeVisible();
+  const olderResponse = page.waitForResponse(async (response) =>
+    new URL(response.url()).pathname === "/api/admin" && (await response.json()).finalizedBlock === "41");
+  sendOlder();
+  await olderResponse;
+  await page.evaluate(() => new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(resolve))));
+  await expect(page.getByText("42", { exact: true })).toBeVisible({ timeout: 3_000 });
+});
+
 test("a delayed owner transaction can be checked without submitting it again", async ({ page, baseURL }) => {
   const hash = `0x${"a".repeat(64)}`;
   let mined = false;

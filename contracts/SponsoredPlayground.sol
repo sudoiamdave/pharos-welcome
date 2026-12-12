@@ -9,12 +9,14 @@ contract SponsoredPlayground {
     WelcomeOnboarding public immutable onboarding;
     mapping(address wallet => uint8) public actionsUsed;
 
+    error InvalidOnboarding();
     error RegistrationRequired();
     error TestAllowanceExhausted();
 
     event TestRun(address indexed wallet, uint8 count);
 
     constructor(WelcomeOnboarding onboarding_) {
+        if (address(onboarding_).code.length == 0) revert InvalidOnboarding();
         onboarding = onboarding_;
     }
 

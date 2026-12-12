@@ -65,6 +65,15 @@ describe("backend routes", () => {
     expect(await invalid.json()).toMatchObject({ code: "invalid_wallet" });
   });
 
+  it("keeps public setup status readable when an optional signer key is unusable", async () => {
+    testConfig();
+    vi.stubEnv("DEMO_OPERATOR_PRIVATE_KEY", "0x" + "0".repeat(64));
+    vi.stubEnv("VOUCHER_ISSUER_PRIVATE_KEY", "0x" + "f".repeat(64));
+    const config = await configGet();
+    expect(config.status).toBe(200);
+    expect(await config.json()).toMatchObject({ configured: false, funder: null });
+  });
+
   it("reports missing shared storage when a configured Vercel instance handles a request", async () => {
     testHostedConfig();
     const response = await configGet();

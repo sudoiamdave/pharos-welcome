@@ -11,7 +11,13 @@ function address(value?: string): Address | null {
 }
 
 function account(value?: string) {
-  return value && value.length === 66 && isHex(value, { strict: true }) ? privateKeyToAccount(value as Hex) : null;
+  const key = value?.trim();
+  if (!key || key.length !== 66 || !isHex(key, { strict: true })) return null;
+  try {
+    return privateKeyToAccount(key as Hex);
+  } catch {
+    return null;
+  }
 }
 
 function decimal(value?: string): bigint | null {

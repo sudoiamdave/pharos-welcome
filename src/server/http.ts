@@ -49,26 +49,36 @@ export async function input(request: Request): Promise<Record<string, unknown>> 
   }
   const stream = request.body?.getReader();
   if (!stream) throw new ApiError(400, "missing_body", "The request is empty.");
-  const decoder = new TextDecoder();
+  const decoder = new TextDecoder("utf-8", { fatal: true });
+  const deadline = new AbortController();
+  const timer = setTimeout(() => deadline.abort(), 5_000);
+  const signal = AbortSignal.any([request.signal, deadline.signal]);
+  const cancel = () => { void stream.cancel().catch(() => undefined); };
+  signal.addEventListener("abort", cancel, { once: true });
   let bytes = 0;
   let content = "";
-  for (;;) {
-    const part = await stream.read();
-    if (part.done) break;
-    bytes += part.value.byteLength;
-    if (bytes > 16_384) {
-      await stream.cancel();
-      throw new ApiError(413, "body_too_large", "The request is too large.");
-    }
-    content += decoder.decode(part.value, { stream: true });
-  }
   try {
+    for (;;) {
+      if (signal.aborted) throw new ApiError(408, "body_timeout", "The request body did not finish. Try again.");
+      const part = await stream.read();
+      if (signal.aborted) throw new ApiError(408, "body_timeout", "The request body did not finish. Try again.");
+      if (part.done) break;
+      bytes += part.value.byteLength;
+      if (bytes > 16_384) throw new ApiError(413, "body_too_large", "The request is too large.");
+      content += decoder.decode(part.value, { stream: true });
+    }
     const data: unknown = JSON.parse(content + decoder.decode());
     if (data !== null && typeof data === "object" && !Array.isArray(data)) return data as Record<string, unknown>;
-  } catch {
-    // The input boundary reports malformed JSON uniformly.
+    throw new ApiError(400, "invalid_json", "Send a valid JSON object.");
+  } catch (error) {
+    cancel();
+    if (error instanceof ApiError) throw error;
+    throw new ApiError(400, "invalid_json", "Send a valid JSON object.");
+  } finally {
+    clearTimeout(timer);
+    signal.removeEventListener("abort", cancel);
+    stream.releaseLock();
   }
-  throw new ApiError(400, "invalid_json", "Send a valid JSON object.");
 }
 
 export async function limitRequests(db: Database, scope: string, subject: string, limit: number) {

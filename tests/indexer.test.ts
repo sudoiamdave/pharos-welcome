@@ -566,4 +566,25 @@ describe("Atlantic ledger integration with local RPC fixtures", () => {
     expect(await transactionRecord(db, chain, id)).toMatchObject({ status: "confirmed", payer: "sponsor", feeWei: "42" });
     await expect(adminData(db, chain, owner)).resolves.toMatchObject({ indexedBlock: "1", verifiedSpendWei: "42" });
   });
+
+  it("rechecks fee attribution after inconsistent historical balance reads", async () => {
+    const id = fixture.transaction(1n, { approved: true, registered: true, gasUsed: 21n });
+    fixture.vaults.set(1n, 1_000n);
+    fixture.finalized = 1n;
+    await sync();
+    expect(await transactionRecord(db, chain, id)).toMatchObject({ status: "confirmed", payer: "unresolved" });
+
+    fixture.vaults.set(1n, 958n);
+    await sync();
+    expect(await transactionRecord(db, chain, id)).toMatchObject({ payer: "sponsor", feeWei: "42" });
+  });
+
+  it("retrieves an indexed receipt with either hexadecimal letter case", async () => {
+    const id = fixture.transaction(1n, { approved: true, registered: true, gasUsed: 21n });
+    fixture.vaults.set(1n, 958n);
+    fixture.finalized = 1n;
+    await sync();
+    const displayed = `0x${id.slice(2).toUpperCase()}` as Hex;
+    expect(await transactionRecord(db, chain, displayed)).toMatchObject({ hash: id, status: "confirmed" });
+  });
 });

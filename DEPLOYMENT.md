@@ -33,6 +33,7 @@ Keep a private environment file outside the repository with restrictive permissi
 | `ATLANTIC_A_KEY`, `ATLANTIC_B_KEY`, `ATLANTIC_C_KEY` | Controlled role keys for incremental live proof. B must be unregistered and sponsorship-ready with zero native balance at the control call. |
 | `ATLANTIC_WARMUP_KEY` | Fresh, controlled testnet signer for `--faucet-register`. |
 | `ATLANTIC_DEPLOYMENT_JSON`, `ATLANTIC_EVIDENCE_DIR` | Override the default deployment manifest and evidence directory. |
+| `ATLANTIC_ARTIFACTS_DIR` | Override the default Foundry `out` directory for deploying or verifying bytecode. |
 
 ```sh
 npm ci
@@ -42,9 +43,11 @@ node --env-file=/absolute/private/atlantic.env --import tsx scripts/verify-atlan
 node --env-file=/absolute/private/atlantic.env --import tsx scripts/verify-atlantic.ts
 ```
 
-Use `npm run deploy:atlantic -- --contracts-only` to create the three contracts and save the manifest before vault funding. Use `npm run deploy:atlantic -- --configure-only` to finalize the allowlist and registry fee cap. The CLI checks gas estimates and records each hash before waiting for finality. Resume with the default deploy command to fund the vault.
+Use `npm run deploy:atlantic -- --contracts-only` to create the three contracts and save the manifest before vault funding. Use `npm run deploy:atlantic -- --configure-only` to finalize the allowlist and registry fee cap. Resume with the default deploy command to fund the vault.
 
-The equivalent npm entry points are `npm run deploy:atlantic`, `npm run verify:atlantic -- --pilot`, and `npm run verify:atlantic` with the environment already loaded. For the campaign warmup use `npm run verify:atlantic -- --warmup` with your activated warmup key set as `ATLANTIC_A_KEY`. Run each verification mode once against its starting state. Review the manifest and saved hashes after provider errors before retrying. The deployment resumes its recorded steps.
+The deployment CLI writes each signed transaction to a private `*-tx.lock` journal beside the manifest before broadcasting it. After a provider or finality error, rerun the same command with the same settings and retain the journal. The CLI reconciles the saved hash and reuses the exact signed bytes if the RPC has yet to observe the transaction. A finalized revert goes into `failedTransactions` and can be retried after correcting its cause. A recorded vault lock has to match the requested PHRS amount.
+
+The equivalent npm entry points are `npm run deploy:atlantic`, `npm run verify:atlantic -- --pilot`, and `npm run verify:atlantic` with the environment already loaded. For the campaign warmup use `npm run verify:atlantic -- --warmup` with your activated warmup key set as `ATLANTIC_A_KEY`. Run each verification mode once against its starting state. If a verification command encounters a provider error, check its output file for the recorded submission hashes and reconcile their receipts before retrying the proof.
 
 Review `deployments/atlantic.json` and the pilot and boundary JSON files under `evidence/`. Require recorded confirmation, exact fee reconciliation, and a successful B control before treating the demonstration as live. Preserve those public artifacts alongside the fee write-up in the submission. Compare historical registry balances around the receipt block when reproducing fee evidence.
 
@@ -59,6 +62,16 @@ npm run verify:contracts
 ```
 
 The deploy command binds `SponsoredPlayground` to the manifest's `WelcomeOnboarding`, waits for finality, and records `playground` and `transactions.playgroundDeploy` in the manifest. The verifier compares the finalized creation input, including the onboarding constructor argument, and runtime bytecode against the Foundry build. It masks compiler-declared immutable positions in the runtime comparison. [Deployment manifest](deployments/atlantic.json) · [Playground checks](TEST_REPORT.md#playground-checks)
+
+New playground deployments require an onboarding address with deployed code. The checked-in manifest references a playground built before that constructor check. To verify the published deployment, compile the original source in a separate checkout and point the verifier at its artifacts.
+
+```sh
+historical_dir="$(mktemp -d)"
+git worktree add --detach "$historical_dir/source" af80e22280ca245a184dc23dedda4c909ab61f18
+(cd "$historical_dir/source" && npm ci && forge build)
+ATLANTIC_ARTIFACTS_DIR="$historical_dir/source/out" \
+  ATLANTIC_EVIDENCE_DIR="$historical_dir/evidence" npm run verify:contracts
+```
 
 The command below reproduces fee attribution and the `0 → 1 → 2` on-chain counter increments for the recorded zero-PHRS wallet. Substitute your own registration and first two test hashes when reproducing with a new wallet.
 
@@ -79,7 +92,7 @@ The confirmed run returned 0.000979 PHRS of the grant. The activation and sweep 
 
 ## Verify contract source
 
-Compile with Foundry using the pinned compiler and EVM version in `foundry.toml`. For each deployed contract, generate the standard JSON input below, substituting its actual address. Select compiler 0.8.30, then submit the input and the contract selection in Atlantic Explorer. If requested, supply the recorded WelcomeSponsor constructor arguments or the onboarding address used to create SponsoredPlayground. Confirm the published source on each address page. [Atlantic Explorer verifier](https://atlantic.pharosscan.xyz/verify-contract)
+Compile the deployed source with the pinned compiler and EVM version in `foundry.toml`. For the published playground, use the historical checkout from the previous section. Generate the standard JSON input below, substituting the actual contract address. Select compiler 0.8.30, then submit the input and the contract selection in Atlantic Explorer. If requested, supply the recorded WelcomeSponsor constructor arguments or the onboarding address used to create SponsoredPlayground. Confirm the published source on each address page. [Atlantic Explorer verifier](https://atlantic.pharosscan.xyz/verify-contract)
 
 ```sh
 mkdir -p data

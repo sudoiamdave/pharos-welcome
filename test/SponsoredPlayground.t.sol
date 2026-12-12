@@ -18,6 +18,14 @@ contract SponsoredPlaygroundTest {
         playground = new SponsoredPlayground(onboarding);
     }
 
+    function testConstructorRejectsAddressWithoutCode() public {
+        vm.expectRevert(SponsoredPlayground.InvalidOnboarding.selector);
+        new SponsoredPlayground(WelcomeOnboarding(address(0)));
+
+        vm.expectRevert(SponsoredPlayground.InvalidOnboarding.selector);
+        new SponsoredPlayground(WelcomeOnboarding(WALLET));
+    }
+
     function testOnlyRegisteredWalletCanRunTest() public {
         vm.expectRevert(SponsoredPlayground.RegistrationRequired.selector);
         vm.prank(WALLET);

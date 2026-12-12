@@ -60,7 +60,7 @@ class Fixture {
   policyAllows = true;
   wrongChain = false;
   missingProof = false;
-  send: "accept" | "uncertain" | "refused" = "accept";
+  send: "accept" | "uncertain" | "refused" | "busy" = "accept";
 
   account(address: Address) {
     const key = getAddress(address);
@@ -75,6 +75,7 @@ class Fixture {
     this.submitted.push(raw);
     if (this.send === "uncertain") throw new Error("submission delivery uncertain");
     if (this.send === "refused") throw new Error("insufficient funds");
+    if (this.send === "busy") throw new Error("temporarily rejected");
     const hash = keccak256(raw);
     if (this.receipts.has(hash) || raw.startsWith("0x53")) return hash;
     const serializedTransaction = raw as TransactionSerializedEIP1559;
@@ -336,6 +337,26 @@ describe("configured native sponsorship (fixture RPC)", () => {
     expect(new Set(fixture.submitted).size).toBe(1);
   });
 
+  it.each(["refused", "expired"])("recovers a warmup quote after a lost acknowledgment and a %s submission", async (outcome) => {
+    activateWarmupWallets();
+    const initial = await prepare(db, chain, a.address, "register");
+    const raw = await signSponsoredTransaction(parseNativeFields(initial.transaction), a);
+    const hash = keccak256(raw);
+    fixture.send = "uncertain";
+    expect(await broadcast(db, chain, a.address, raw)).toEqual({ hash });
+    const past = Date.now() - 601_000;
+    await db.collection("operations").updateOne({ hash }, { $set: {
+      last_attempt: past, ...(outcome === "expired" ? { updated: past, expiry: Math.floor(past / 1000) } : {}),
+    } });
+    fixture.send = "refused";
+    expect(await runSync(db, chain.config)).toBe("complete");
+    expect(await transactionRecord(db, chain, hash)).toMatchObject({ status: "rejected", blockNumber: null });
+    fixture.send = "accept";
+    expect((await prepare(db, chain, a.address, "register")).transaction).toEqual(initial.transaction);
+    expect(await broadcast(db, chain, a.address, raw)).toEqual({ hash });
+    expect(fixture.submitted.every((attempt) => attempt === raw)).toBe(true);
+  });
+
   it("reconciles a newly visible finalized rejection without resubmitting it", async () => {
     activateWarmupWallets();
     const quote = await prepare(db, chain, a.address, "register");
@@ -481,6 +502,32 @@ describe("configured native sponsorship (fixture RPC)", () => {
 
     expect(await walletStatus(db, chain, a.address)).toMatchObject({ eligibility: "eligible", remaining: 1 });
     expect((await prepare(db, chain, a.address, "register")).transaction.payer).toBe(faucetSponsor.toLowerCase());
+  });
+
+  it("keeps a queued activation recoverable when the node is temporarily busy", async () => {
+    usePublicWarmup();
+    expect(await enroll(db, chain, a.address)).toEqual({ phase: "funding" });
+    fixture.send = "busy";
+    await runSync(db, chain.config);
+    const pending = await activationStatus(db, chain, a.address);
+    expect(pending).toMatchObject({ phase: "funding" });
+    fixture.send = "accept";
+    await runSync(db, chain.config);
+    expect(await activationStatus(db, chain, a.address)).toMatchObject({ phase: "sweep", fundingHash: pending?.fundingHash });
+    expect(fixture.submitted).toHaveLength(2);
+    expect(fixture.submitted[0]).toBe(fixture.submitted[1]);
+  });
+
+  it.each(["transactionHash", "blockHash"] as const)("waits for a matching activation receipt when %s differs", async (field) => {
+    usePublicWarmup();
+    await enroll(db, chain, a.address);
+    await runSync(db, chain.config);
+    const hash = keccak256(fixture.submitted[0]);
+    const receipt = fixture.receipts.get(hash)!;
+    fixture.receipts.set(hash, { ...receipt, [field]: keccak256("0x00") });
+    await expect(activationStatus(db, chain, a.address)).rejects.toMatchObject({ code: "activation_receipt_unavailable" });
+    fixture.receipts.set(hash, receipt);
+    await expect(activationStatus(db, chain, a.address)).resolves.toMatchObject({ phase: "sweep", fundingHash: hash });
   });
 
   it("reports an unfunded vault before prompting new wallets to activate or use an invite", async () => {

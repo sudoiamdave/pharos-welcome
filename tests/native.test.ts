@@ -1,6 +1,7 @@
-import { describe, expect, it } from 'vitest'
+import { describe, expect, expectTypeOf, it } from 'vitest'
 import { concatHex, toRlp, fromRlp, zeroAddress, type Hex } from 'viem'
 import { generatePrivateKey, privateKeyToAccount } from 'viem/accounts'
+import type { SponsorQuote } from '../src/lib/model'
 import {
   decodeSignedSponsoredTransaction,
   encodeSponsoredTransaction,
@@ -42,6 +43,7 @@ describe('native sponsored envelopes', () => {
   })
 
   it('preserves exact fee quantities, access lists and payer data through JSON and signing', async () => {
+    expectTypeOf<SponsorQuote['transaction']>().toEqualTypeOf<ReturnType<typeof serializeNativeFields>>()
     const account = privateKeyToAccount(generatePrivateKey())
     const fields: NativeFields = {
       chainId: 688689,
@@ -95,5 +97,34 @@ describe('native sponsored envelopes', () => {
     const other = privateKeyToAccount(generatePrivateKey())
     await expect(signSponsoredTransaction(fields, { address: expected.address, sign: other.sign }))
       .rejects.toThrow(/signer/)
+  })
+
+  it('encodes the transaction fields selected when signing started', async () => {
+    const { fields } = await decodeSignedSponsoredTransaction(reference.raw)
+    const account = privateKeyToAccount(generatePrivateKey())
+    const storageKey = '0xaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa'
+    const storageKeys: Hex[] = [storageKey]
+    const draft = { ...fields, accessList: [{ address: fields.to, storageKeys }] }
+
+    const pending = signSponsoredTransaction(draft, account)
+    draft.maxFeePerGas += 1n
+    storageKeys.push('0xbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb')
+
+    const decoded = await decodeSignedSponsoredTransaction(await pending)
+    expect(decoded.fields.maxFeePerGas).toBe(fields.maxFeePerGas)
+    expect(decoded.fields.accessList).toEqual([{ address: fields.to, storageKeys: [storageKey] }])
+    expect(decoded.sender).toBe(account.address)
+  })
+
+  it('checks the signature against the signer selected when signing started', async () => {
+    const { fields } = await decodeSignedSponsoredTransaction(reference.raw)
+    const account = privateKeyToAccount(generatePrivateKey())
+    const signer = { address: account.address, sign: account.sign }
+
+    const pending = signSponsoredTransaction(fields, signer)
+    signer.address = privateKeyToAccount(generatePrivateKey()).address
+
+    const result = await decodeSignedSponsoredTransaction(await pending)
+    expect(result.sender).toBe(account.address)
   })
 })

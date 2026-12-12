@@ -1,4 +1,5 @@
-import { mkdirSync, unlinkSync, writeFileSync } from "node:fs";
+import { randomUUID } from "node:crypto";
+import { existsSync, mkdirSync, unlinkSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import {
   decodeEventLog, decodeFunctionData, encodeFunctionData, isHash, keccak256, padHex, parseEther, toEventSelector, zeroAddress,
@@ -10,9 +11,9 @@ import { nativeSigningHash, NATIVE_TRANSACTION_TYPE, signSponsoredTransaction, t
 import { ATLANTIC_CHAIN_ID, ATLANTIC_EXPLORER, SPONSOR_REGISTRY } from "../src/lib/network";
 import { issueVoucher, paymentContext } from "../src/lib/voucher";
 import {
-  accountExists, completedDeployment, connectAtlantic, deploymentPath, loadDeployment, quantity, rawTransaction, receiptFor, requireThat,
-  run, sameAddress, sanitizedError, signer, submitRaw, writeJson,
-  type AtlanticConnection, type CompletedDeployment,
+  accountExists, completedDeployment, connectAtlantic, deploymentPath, evidencePath, loadDeployment, quantity, rawTransaction, receiptFor,
+  requireThat, run, sameAddress, sanitizedError, signOrdinaryTransaction, signer, submitRaw, writeJson,
+  type AtlanticConnection, type CompletedDeployment, type TransactionIntent,
 } from "./atlantic";
 import { reconcileIsolatedFee } from "./atlantic-evidence";
 
@@ -25,8 +26,22 @@ const transferGas = 21_000n;
 const grantWei = parseEther("0.01");
 const diagnosticWei = parseEther("0.001");
 
-function proofPath(kind: string) {
-  return join(process.env.ATLANTIC_EVIDENCE_DIR || "evidence", `atlantic-${kind}.json`);
+function startEvidence(kind: string, initial: Record<string, unknown>) {
+  const path = existsSync(evidencePath(kind)) ? evidencePath(`${kind}-${randomUUID()}`) : evidencePath(kind);
+  let evidence: Record<string, unknown> = { ...initial, status: "in-progress" };
+  let submissionHashes: Record<string, Hash> = {};
+  mkdirSync(dirname(path), { recursive: true });
+  writeFileSync(path, `${JSON.stringify(evidence, null, 2)}\n`, { flag: "wx", flush: true });
+  const save = (details: Record<string, unknown>) => {
+    evidence = { ...evidence, ...details };
+    writeJson(path, evidence);
+  };
+  const recording = (name: string) => (hash: Hash) => {
+    submissionHashes = { ...submissionHashes, [name]: hash };
+    save({ submissionHashes });
+  };
+  console.log(`Evidence ${path}`);
+  return { path, save, recording };
 }
 
 function explorer(hash: Hash) {
@@ -67,7 +82,8 @@ async function isolateReceipt(
   const transaction = await rawTransaction(client, hash);
   const after = BigInt(receipt.blockNumber);
   const before = after - 1n;
-  requireThat(BigInt(transaction.value) === 0n && transaction.hash === hash && transaction.blockHash === receipt.blockHash
+  requireThat(BigInt(transaction.value) === 0n && transaction.hash.toLowerCase() === hash.toLowerCase()
+    && transaction.blockHash === receipt.blockHash
     && sameAddress(transaction.from, receipt.from), "Expected the evidence receipt for this zero-value transaction");
   const [senderBefore, senderAfter, vaultBefore, vaultAfter, block, registryLogs] = await Promise.all([
     client.getBalance({ address: transaction.from, blockNumber: before }),
@@ -182,9 +198,14 @@ function assertRegistrationEvent(receipt: Awaited<ReturnType<typeof receiptFor>>
   requireThat(sameAddress(args.wallet, wallet), "Registration event does not identify the original sender");
 }
 
-async function grantQuota(connection: AtlanticConnection, deployment: CompletedDeployment,
-  owner: PrivateKeyAccount, wallet: Address) {
-  const client = connection.publicClient;
+async function broadcastOrdinary(client: AtlanticConnection["publicClient"], sender: PrivateKeyAccount,
+  payment: TransactionIntent, onSubmitting: (hash: Hash) => void) {
+  const raw = await signOrdinaryTransaction(client, sender, payment);
+  return submitRaw(client, raw, onSubmitting);
+}
+
+async function grantQuota(client: AtlanticConnection["publicClient"], deployment: CompletedDeployment,
+  owner: PrivateKeyAccount, wallet: Address, onSubmitting: (hash: Hash) => void) {
   const quota = await quotas(client, deployment.sponsor, wallet);
   if (quota.limit > 0) {
     requireThat(quota.enabled && quota.limit > quota.used, "Evidence wallet must have an available quota");
@@ -193,9 +214,8 @@ async function grantQuota(connection: AtlanticConnection, deployment: CompletedD
   const budget = await client.readContract({
     address: deployment.sponsor, abi: sponsorAbi, functionName: "demoWalletBudgetWei",
   });
-  const hash = await connection.wallet(owner).writeContract({
-    address: deployment.sponsor, abi: sponsorAbi, functionName: "grantQuota", args: [wallet, 2, budget],
-  });
+  const data = encodeFunctionData({ abi: sponsorAbi, functionName: "grantQuota", args: [wallet, 2, budget] });
+  const hash = await broadcastOrdinary(client, owner, { to: deployment.sponsor, data }, onSubmitting);
   requireThat((await receiptFor(client, hash)).status === "0x1", `Quota grant reverted at ${hash}`);
 }
 
@@ -235,7 +255,7 @@ function parsedPreInclusionRejection(error: unknown) {
 }
 
 async function broadcastSigned(client: AtlanticConnection["publicClient"], fields: NativeFields,
-  sender: PrivateKeyAccount, expectDenial = false) {
+  sender: PrivateKeyAccount, onSubmitting: (hash: Hash) => void, expectDenial = false) {
   if (!expectDenial) {
     const approved = await client.readContract({
       address: fields.payer, abi: sponsorAbi, functionName: "canPay", args: [paymentContext(fields, sender.address)],
@@ -246,10 +266,10 @@ async function broadcastSigned(client: AtlanticConnection["publicClient"], field
   const expected = keccak256(raw);
   let hash: Hash;
   try {
-    hash = await submitRaw(client, raw);
+    hash = await submitRaw(client, raw, onSubmitting);
   } catch (error) {
     if (!expectDenial) throw error;
-    return { kind: "rpc-rejected" as const, ...parsedPreInclusionRejection(error) };
+    return { kind: "rpc-rejected" as const, hash: expected, ...parsedPreInclusionRejection(error) };
   }
   requireThat(hash === expected, "Atlantic returned a hash that differs from the signed envelope");
   const proof = await isolateReceipt(client, fields.payer, hash, { nonce: fields.nonce, target: fields.to });
@@ -292,20 +312,19 @@ async function pilot() {
   const a = signer("ATLANTIC_A_KEY");
   requireThat(![owner.address, issuer.address, deployment.enroller].some((role) => sameAddress(role, a.address)),
     "Use a new controlled wallet for the activation pilot");
-  const activation = await activateAndSweep(connection, owner, a);
-  const path = proofPath("pilot");
-  const base = { chainId: ATLANTIC_CHAIN_ID, deployment, activation, status: "in-progress" };
-  writeJson(path, base);
-  await grantQuota(connection, deployment, owner, a.address);
+  const { path, save, recording } = startEvidence("pilot", { chainId: ATLANTIC_CHAIN_ID, deployment, wallet: a.address });
+  const activation = await activateAndSweep(connection, owner, a, grantWei, (step, hash) => recording(step)(hash));
+  save({ activation });
+  await grantQuota(client, deployment, owner, a.address, recording("quotaGrant"));
   const before = await quotas(client, deployment.sponsor, a.address);
   const registration = encodeFunctionData({ abi: onboardingAbi, functionName: "register" });
   const fields = await prepareFields(client, deployment, issuer, a.address, deployment.onboarding, registration);
-  const observed = await broadcastSigned(client, fields, a);
-  writeJson(path, { ...base, observedRegistration: observed });
+  const observed = await broadcastSigned(client, fields, a, recording("registration"));
+  save({ observedRegistration: observed });
   const proof = assertRegistration(observed, a.address, deployment);
   const after = await quotas(client, deployment.sponsor, a.address, proof.block.number);
   requireThat(after.used === before.used + 1, "Pilot registration must consume one sponsorship attempt");
-  writeJson(path, { ...base, status: "verified", before, after, registration: proof });
+  save({ status: "verified", before, after, registration: proof });
   console.log(`Fresh-wallet registration ${proof.explorer}\nEvidence ${path}`);
 }
 
@@ -325,19 +344,29 @@ async function boundary() {
   const c = signer("ATLANTIC_C_KEY");
   const roles = [a.address, b.address, c.address, owner.address, issuer.address, deployment.enroller];
   requireThat(new Set(roles.map((address) => address.toLowerCase())).size === roles.length, "A, B, C and operators must be distinct");
+  const { path, save, recording } = startEvidence("boundary", {
+    chainId: ATLANTIC_CHAIN_ID, deployment, accounts: { A: a.address, B: b.address, C: c.address },
+  });
 
   const [activeA, activeB, balanceC, activeC] = await Promise.all([
     accountExists(client, a.address), accountExists(client, b.address),
     client.getBalance({ address: c.address }), accountExists(client, c.address),
   ]);
   const preparations: Record<string, unknown> = {};
-  if (!activeA) preparations.A = await activateAndSweep(connection, owner, a);
-  if (!activeB) preparations.B = await activateAndSweep(connection, owner, b);
+  if (!activeA) {
+    preparations.A = await activateAndSweep(connection, owner, a, grantWei, (step, hash) => recording(`A-${step}`)(hash));
+    save({ preparations });
+  }
+  if (!activeB) {
+    preparations.B = await activateAndSweep(connection, owner, b, grantWei, (step, hash) => recording(`B-${step}`)(hash));
+    save({ preparations });
+  }
   if (!activeC || balanceC < diagnosticWei) {
-    const hash = await connection.wallet(owner).sendTransaction({ to: c.address, value: diagnosticWei });
+    const hash = await broadcastOrdinary(client, owner, { to: c.address, value: diagnosticWei }, recording("diagnosticFunding"));
     const receipt = await receiptFor(client, hash);
     requireThat(receipt.status === "0x1", "C diagnostic gas funding reverted");
     preparations.C = { hash, explorer: explorer(hash), receipt };
+    save({ preparations });
   }
   const [balanceB, stateC, registeredB] = await Promise.all([
     client.getBalance({ address: b.address }),
@@ -346,8 +375,8 @@ async function boundary() {
   ]);
   requireThat(balanceB === 0n && !registeredB, "B must be active, unregistered and hold zero PHRS");
   requireThat(stateC.limit === 0 && stateC.used === 0 && !stateC.enabled, "Account C must have zero quota");
-  await grantQuota(connection, deployment, owner, a.address);
-  await grantQuota(connection, deployment, owner, b.address);
+  await grantQuota(client, deployment, owner, a.address, recording("quotaGrantA"));
+  await grantQuota(client, deployment, owner, b.address, recording("quotaGrantB"));
 
   const block = await client.getBlock({ blockTag: "finalized" });
   const [startA, startB, startC, initialVault] = await Promise.all([
@@ -357,27 +386,22 @@ async function boundary() {
     vault(client, deployment.sponsor, block.number),
   ]);
   requireThat(startA.active && startB.active && startC.active && initialVault > 0n, "A, B and C must be active and the vault funded");
-  const path = proofPath("boundary");
-  const evidence: Record<string, unknown> = {
-    chainId: ATLANTIC_CHAIN_ID, deployment, preparations, status: "in-progress",
+  save({
+    preparations,
     initial: { block: block.number, A: startA, B: startB, C: startC, vaultWei: initialVault },
-  };
-  const save = () => writeJson(path, evidence);
-  save();
+  });
 
   const zero = encodeFunctionData({ abi: fixtureAbi, functionName: "record", args: [0n] });
   const approvedFields = await prepareFields(client, deployment, issuer, a.address, deployment.fixture, zero);
-  const reverted = await broadcastSigned(client, approvedFields, a);
-  evidence.approvedApplicationRevert = reverted;
-  save();
+  const reverted = await broadcastSigned(client, approvedFields, a, recording("approvedApplicationRevert"));
+  save({ approvedApplicationRevert: reverted });
   requireThat(reverted.kind === "included" && reverted.receipt.status === "0x0" && reverted.payer === "sponsor"
     && reverted.approvals.length === 1, "Expected a sponsor-paid application revert");
   const afterA = await quotas(client, deployment.sponsor, a.address, reverted.block.number);
   const afterB = await quotas(client, deployment.sponsor, b.address, reverted.block.number);
   requireThat(afterA.used === startA.quota.used + 1 && unchanged(afterB, startB.quota),
     "Application revert must consume only A’s quota");
-  evidence.approvedApplicationRevert = { ...reverted, quotaA: afterA, quotaB: afterB };
-  save();
+  save({ approvedApplicationRevert: { ...reverted, quotaA: afterA, quotaB: afterB } });
 
   const positive = encodeFunctionData({ abi: fixtureAbi, functionName: "record", args: [1n] });
   const deniedFields = await prepareFields(client, deployment, issuer, c.address, deployment.fixture, positive);
@@ -385,9 +409,8 @@ async function boundary() {
     address: deployment.sponsor, abi: sponsorAbi, functionName: "canPay", args: [paymentContext(deniedFields, c.address)],
   });
   requireThat(!policy, "Account C must fail the policy check");
-  const denied = await broadcastSigned(client, deniedFields, c, true);
-  evidence.unauthorizedNativeRequest = { ...denied, sender: c.address, signingHash: nativeSigningHash(deniedFields) };
-  save();
+  const denied = await broadcastSigned(client, deniedFields, c, recording("unauthorizedNativeRequest"), true);
+  save({ unauthorizedNativeRequest: { ...denied, sender: c.address, signingHash: nativeSigningHash(deniedFields) } });
   if (denied.kind === "included") {
     requireThat(denied.receipt.status === "0x0" && denied.payer === "sender" && denied.approvals.length === 0,
       "An included denial must fail, preserve the sponsor vault and charge C");
@@ -399,30 +422,25 @@ async function boundary() {
     account: c.address, address: deployment.sponsor, abi: sponsorAbi, functionName: "willPay", args,
   });
   requireThat(result === false, "Direct callback did not deny an unauthorized request");
-  const directHash = await connection.wallet(c).writeContract({
-    address: deployment.sponsor, abi: sponsorAbi, functionName: "willPay", args,
-  });
+  const directData = encodeFunctionData({ abi: sponsorAbi, functionName: "willPay", args });
+  const directHash = await broadcastOrdinary(client, c, { to: deployment.sponsor, data: directData }, recording("unauthorizedDirectCall"));
   const direct = await isolateReceipt(client, deployment.sponsor, directHash);
   const [directA, directB, directC] = await Promise.all(
     [a, b, c].map((role) => quotas(client, deployment.sponsor, role.address, direct.block.number)),
   );
-  evidence.unauthorizedDirectCall = { ...direct, simulatedResult: result, quotas: { A: directA, B: directB, C: directC } };
-  save();
+  save({ unauthorizedDirectCall: { ...direct, simulatedResult: result, quotas: { A: directA, B: directB, C: directC } } });
   requireThat(direct.transaction.type !== NATIVE_TRANSACTION_TYPE && direct.receipt.status === "0x1"
     && direct.approvals.length === 0 && direct.payer === "sender"
     && unchanged(directA, afterA) && unchanged(directB, startB.quota) && unchanged(directC, startC.quota),
     "Direct request must return false, be self-paid and preserve every quota");
   const register = encodeFunctionData({ abi: onboardingAbi, functionName: "register" });
   const bFields = await prepareFields(client, deployment, issuer, b.address, deployment.onboarding, register);
-  const observed = await broadcastSigned(client, bFields, b);
-  evidence.bControl = observed;
-  save();
+  const observed = await broadcastSigned(client, bFields, b, recording("bControl"));
+  save({ bControl: observed });
   const control = assertRegistration(observed, b.address, deployment);
   const bAfter = await quotas(client, deployment.sponsor, b.address, control.block.number);
   requireThat(bAfter.used === startB.quota.used + 1, "B control must use one attempt");
-  evidence.bControl = { ...control, quotaBefore: startB.quota, quotaAfter: bAfter, preactivated: startB.active };
-  evidence.status = "verified";
-  save();
+  save({ status: "verified", bControl: { ...control, quotaBefore: startB.quota, quotaAfter: bAfter, preactivated: startB.active } });
   console.log(`A application revert ${reverted.explorer}\nDirect denial ${direct.explorer}\nB control ${control.explorer}\nEvidence ${path}`);
 }
 
@@ -478,7 +496,7 @@ async function faucetRegistration() {
   requireThat(preflight.result && cap >= initialFields.maxFeePerGas && locked >= initialFields.gasLimit * initialFields.maxFeePerGas,
     "The funded campaign FaucetSponsor declined the registration preflight");
 
-  const path = proofPath("faucet-registration");
+  const path = evidencePath("faucet-registration");
   let evidence: Record<string, unknown> = {
     status: "in-progress", mode: "faucet-warmup-registration", chainId: ATLANTIC_CHAIN_ID,
     wallet: wallet.address, funder: owner.address, target, payer: faucetSponsor,
@@ -560,7 +578,7 @@ async function hostedProof(fundingHash: Hash, sweepHash: Hash, registrationHash:
   requireThat(BigInt(activation.sweepReceipt.blockNumber) < registration.block.number
     && BigInt(registration.transaction.nonce) === BigInt(activation.nonceAfterSweep),
     "The return transfer must precede registration and use the preceding wallet nonce");
-  const path = proofPath("browser-warmup");
+  const path = evidencePath("browser-warmup");
   writeJson(path, {
     status: "verified", mode: "hosted-warmup-registration", chainId: ATLANTIC_CHAIN_ID,
     wallet, funder, target, payer: faucetSponsor, activation, registration,
@@ -604,7 +622,7 @@ async function playgroundProof(registrationHash: Hash, testHashes: [Hash, Hash])
     tests.push({ ...observed, countBefore: before, countAfter: after });
     previous = observed;
   }
-  const path = proofPath("playground");
+  const path = evidencePath("playground");
   writeJson(path, { status: "verified", chainId: ATLANTIC_CHAIN_ID, wallet, onboarding, playground, payer: faucetSponsor, registration, tests });
   console.log(`Sponsored registration ${registration.explorer}\n${tests.map((test) => test.explorer).join("\n")}\nEvidence ${path}`);
 }
@@ -659,7 +677,7 @@ async function assignedProof(revertHash: Hash, denialHash: Hash, controlHash: Ha
   requireThat(initial[0].limit > initial[0].used && initial[1].limit > initial[1].used && initial[2].limit === 0
     && initial.every((before, index) => unchanged(before, final[index])),
     "The comparison must preserve each WelcomeSponsor quota");
-  const path = proofPath("assigned-comparison");
+  const path = evidencePath("assigned-comparison");
   writeJson(path, {
     status: "verified", mode: "assigned-wallet-comparison", chainId: ATLANTIC_CHAIN_ID, sponsor, fixture,
     faucetSponsor, accounts: { A: a, B: b, C: c }, initial, final, directApproved: result, direct, revert, control,
@@ -671,23 +689,24 @@ async function warmup() {
   const wallet = signer("ATLANTIC_A_KEY");
   const { publicClient: client } = await connectAtlantic();
   requireThat(await accountExists(client, wallet.address), "Warmup requires an activated wallet under your control");
+  const { path, save, recording } = startEvidence("warmup", { chainId: ATLANTIC_CHAIN_ID, wallet: wallet.address });
   const fields = await faucetFields(client, wallet.address, { gasLimit: 54_000n, to: wallet.address, data: "0x" });
   const raw = await signSponsoredTransaction(fields, wallet);
-  const hash = await submitRaw(client, raw);
+  const hash = await submitRaw(client, raw, recording("valid"));
   requireThat(hash === keccak256(raw), "Unexpected FaucetSponsor warmup hash");
   const valid = await isolateReceipt(client, faucetSponsor, hash);
+  save({ valid });
   requireThat(valid.receipt.status === "0x1" && valid.payer === "sponsor", "FaucetSponsor success was not reconciled");
   const before = await client.getBalance({ address: wallet.address });
   // This controlled no-op request lies below intrinsic gas and cannot run an application call.
   const denied = await broadcastSigned(client, {
     ...fields, nonce: BigInt(await client.getTransactionCount({ address: wallet.address, blockTag: "pending" })),
     gasLimit: 20_000n,
-  }, wallet, true);
+  }, wallet, recording("denied"), true);
   requireThat(denied.kind === "rpc-rejected", "Expected the intrinsic-gas request to fail admission");
   const after = await client.getBalance({ address: wallet.address });
   requireThat(after === before, "Warmup denial changed sender balance");
-  const path = proofPath("warmup");
-  writeJson(path, { chainId: ATLANTIC_CHAIN_ID, wallet: wallet.address, valid, denied: { ...denied, before, after } });
+  save({ status: "verified", denied: { ...denied, before, after } });
   console.log(`FaucetSponsor ${valid.explorer}\nEvidence ${path}`);
 }
 

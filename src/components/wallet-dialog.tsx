@@ -56,6 +56,7 @@ export function WalletDialog({ open, onClose, onConnected, signingOnly = false, 
     const node = dialog.current;
     if (open && node && !node.open) node.showModal();
     if (!open && node?.open) node.close();
+    return () => { operation.current++; };
   }, [open]);
 
   const reset = () => {
@@ -138,8 +139,8 @@ export function WalletDialog({ open, onClose, onConnected, signingOnly = false, 
     setBusy(true);
     setError("");
     try {
-      await connectBrowser();
-      if (current === operation.current) close(true);
+      const connected = await connectBrowser(() => current === operation.current && dialog.current?.open === true);
+      if (connected && current === operation.current) close(true);
     } catch (cause) {
       if (current === operation.current) setError(cause instanceof Error && cause.message.includes("extension")
         ? cause.message

@@ -23,8 +23,11 @@ function remote(url: string, deadline?: AbortSignal) {
     });
     if (!response.ok) throw new Error("Atlantic RPC transport unavailable");
     const reply = await response.json() as { result?: T; error?: { code?: number; message?: string } };
-    if (reply.error) throw new RpcFailure(reply.error.code ?? 0, reply.error.message ?? "");
-    if (reply.result === undefined) throw new Error("Atlantic RPC result missing");
+    if (reply?.error) {
+      const { code, message } = reply.error;
+      throw new RpcFailure(typeof code === "number" ? code : 0, typeof message === "string" ? message : "");
+    }
+    if (reply?.result === undefined) throw new Error("Atlantic RPC result missing");
     return reply.result;
   };
 }
@@ -65,9 +68,9 @@ export async function submission(chain: Runtime, raw: Hex, expected: Hex): Promi
     return typeof hash === "string" && hash.toLowerCase() === expected.toLowerCase() ? "accepted" : "uncertain";
   } catch (error) {
     if (error instanceof RpcFailure) {
-      if (/already known|known transaction|already exists/i.test(error.rpcMessage)) return "accepted";
-      if (error.rpcCode === -32601 || error.rpcCode === -32602 ||
-          /insufficient funds|fee cap less|invalid sender|intrinsic gas too low|nonce too high|temporarily rejected/i.test(error.rpcMessage)) return "refused";
+      if (/^(?:already known(?: transaction)?|known transaction|already exists)(?:[.:]|$)/i.test(error.rpcMessage.trim())) return "accepted";
+      if (error.rpcCode === -32602 ||
+          /insufficient funds|invalid sender|intrinsic gas too low/i.test(error.rpcMessage)) return "refused";
     }
     return "uncertain";
   }

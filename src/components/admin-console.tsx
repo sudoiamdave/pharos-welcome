@@ -83,24 +83,30 @@ export function AdminConsole() {
   const [data, setData] = useState<AdminData>();
   const [busy, setBusy] = useState<string>();
   const [error, setError] = useState<string>();
+  const [refreshError, setRefreshError] = useState<string>();
   const [write, setWrite] = useState<WriteFeedback>();
   const [review, setReview] = useState<Review>();
   const [receiptHash, setReceiptHash] = useState<Hex>();
   const generation = useRef(0);
+  const refreshId = useRef(0);
   const working = useRef(false);
   const requestedSwitch = useRef(false);
   const receiptWait = useRef<AbortController | null>(null);
+  const authWait = useRef<AbortController | null>(null);
   const connectButton = useRef<HTMLButtonElement>(null);
   const restoreConnectFocus = useRef(false);
   const explorer = config?.explorerUrl ?? ATLANTIC_EXPLORER;
   const wrongNetwork = !!browser && browser.chainId !== ATLANTIC_CHAIN_ID;
   const connected = !!browser;
+  const signedIn = !!data;
+  const feedback = error ?? refreshError;
   const receipt = data?.history.find((record) => record.hash === receiptHash);
   const pendingWrite = write?.state === "pending" ? write : undefined;
 
   useEffect(() => () => {
     generation.current++;
     receiptWait.current?.abort();
+    authWait.current?.abort();
   }, []);
 
   useEffect(() => {
@@ -113,9 +119,13 @@ export function AdminConsole() {
   const verify = async (switchNetwork = false) => {
     if (!config?.configured || working.current) return;
     const operation = ++generation.current;
+    authWait.current?.abort();
+    const auth = new AbortController();
+    authWait.current = auth;
     working.current = true;
     setBusy("Connecting owner wallet…");
     setError(undefined);
+    setRefreshError(undefined);
     try {
       const provider = injectedProvider();
       if (switchNetwork) {
@@ -128,8 +138,8 @@ export function AdminConsole() {
       setBrowser(account);
       if (account.chainId !== ATLANTIC_CHAIN_ID) return;
       const client = createWalletClient({ account: account.address, chain: atlantic, transport: custom(provider) });
-      await signIn(account.address, (message) => client.signMessage({ message }));
-      const dashboard = await api<AdminData>("/api/admin");
+      await signIn(account.address, (message) => client.signMessage({ message }), auth.signal);
+      const dashboard = await api<AdminData>("/api/admin", undefined, auth.signal);
       const currentAccount = await getBrowserAccount(provider, false);
       if (generation.current !== operation) return;
       if (currentAccount.chainId !== ATLANTIC_CHAIN_ID || !isAddressEqual(account.address, currentAccount.address)) {
@@ -146,29 +156,38 @@ export function AdminConsole() {
       if (generation.current === operation) setError(cause instanceof Error && cause.message.includes("extension") ? cause.message : messageFor(cause));
     } finally {
       if (generation.current === operation) { setBusy(undefined); working.current = false; }
+      if (authWait.current === auth) authWait.current = null;
     }
   };
 
-  const refresh = useCallback(async (account: BrowserAccount) => {
-    const current = generation.current;
+  const refresh = useCallback(async (account: BrowserAccount, signal?: AbortSignal) => {
+    const ownerGeneration = generation.current;
+    const request = ++refreshId.current;
+    const current = () => generation.current === ownerGeneration && refreshId.current === request && !signal?.aborted;
     try {
-      const dashboard = await api<AdminData>("/api/admin");
-      if (generation.current === current && isAddressEqual(dashboard.owner, account.address)) setData(dashboard);
+      const dashboard = await api<AdminData>("/api/admin", undefined, signal);
+      if (!current()) return;
+      if (!isAddressEqual(dashboard.owner, account.address) || !config?.sponsor || !isAddressEqual(dashboard.sponsor, config.sponsor)) {
+        throw new ApiError("Connect the owner of this Atlantic sponsor.", 403);
+      }
+      setData(dashboard);
+      setRefreshError(undefined);
     } catch (cause) {
-      if (generation.current === current) {
+      if (current()) {
         if (cause instanceof ApiError && [401, 403].includes(cause.status)) {
           setData(undefined);
           setReview(undefined);
           setReceiptHash(undefined);
         }
-        setError(messageFor(cause));
+        setRefreshError(messageFor(cause));
       }
     }
-  }, []);
+  }, [config?.sponsor]);
 
   const resetOwner = useCallback((reason?: string) => {
     generation.current++;
     receiptWait.current?.abort();
+    authWait.current?.abort();
     working.current = false;
     setBusy(undefined);
     setData(undefined);
@@ -177,6 +196,7 @@ export function AdminConsole() {
     setReceiptHash(undefined);
     setBrowser(undefined);
     setError(reason);
+    setRefreshError(undefined);
   }, []);
 
   useEffect(() => {
@@ -196,10 +216,18 @@ export function AdminConsole() {
   }, [connected, resetOwner]);
 
   useEffect(() => {
-    if (!data || !browser) return;
-    const timer = setInterval(() => void refresh(browser), 30_000);
-    return () => clearInterval(timer);
-  }, [data, browser, refresh]);
+    if (!signedIn || !browser) return;
+    const controller = new AbortController();
+    let timer: ReturnType<typeof setTimeout>;
+    const poll = () => {
+      timer = setTimeout(async () => {
+        await refresh(browser, controller.signal);
+        if (!controller.signal.aborted) poll();
+      }, 30_000);
+    };
+    poll();
+    return () => { controller.abort(); clearTimeout(timer); };
+  }, [signedIn, browser, refresh]);
 
   function signOut() {
     restoreConnectFocus.current = true;
@@ -312,7 +340,7 @@ export function AdminConsole() {
           <button ref={connectButton} className="button button-primary" type="button" onClick={() => void verify(wrongNetwork)} disabled={!!busy || !config?.configured}>
             {busy ?? (wrongNetwork ? "Switch to Atlantic" : "Connect owner wallet")}
           </button>
-          {error && <p className="form-error" role="alert">{error}</p>}
+          {feedback && <p className="form-error" role="alert">{feedback}</p>}
         </section>
       ) : (
         <>
@@ -327,10 +355,10 @@ export function AdminConsole() {
           </dl>
           <PolicyControls data={data} busy={!!busy || !!pendingWrite} onChange={(change, onConfirmed) => setReview({ change, onConfirmed })} onboardingAddress={config?.onboarding} />
           <Analytics data={data} explorer={explorer} onInspect={setReceiptHash} />
-          {(busy || write || error) && <div className="admin-feedback" aria-live="polite">
+          {(busy || write || feedback) && <div className="admin-feedback" aria-live="polite">
             {busy && <p><RefreshCw className="spinner" size={15} aria-hidden="true" /> {busy}</p>}
             {write && <p>Policy transaction {write.state} <TransactionLink hash={write.hash} explorer={explorer} /></p>}
-            {error && <p className="form-error">{error}</p>}
+            {feedback && <p className="form-error">{feedback}</p>}
             {pendingWrite && !busy && <button className="button button-secondary button-small" type="button" onClick={checkPolicyStatus}>Check transaction status</button>}
           </div>}
           {review && config && <PolicyReview change={review.change} data={data} rpcUrl={config.rpcUrl} onClose={() => setReview(undefined)} onConfirm={confirmReview} />}

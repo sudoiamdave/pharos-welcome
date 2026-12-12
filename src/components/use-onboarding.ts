@@ -1,12 +1,12 @@
 "use client";
 
 import { useCallback, useEffect, useRef, useState } from "react";
-import { isAddressEqual, type Hex } from "viem";
+import { isAddressEqual, keccak256, type Hex } from "viem";
 import { actionFunctions, playgroundCall } from "../lib/contracts";
 import type { ActionId, SponsorQuote, TransactionRecord, WalletStatus } from "../lib/model";
 import { parseNativeFields, signSponsoredTransaction } from "../lib/native";
 import { ATLANTIC_CHAIN_ID, FAUCET_SPONSOR } from "../lib/network";
-import { api, messageFor, signIn, useWallet, type ConnectedWallet } from "./wallet-provider";
+import { ApiError, api, messageFor, signIn, useWallet, type ConnectedWallet } from "./wallet-provider";
 
 type WalletSnapshot = {
   wallet: ConnectedWallet;
@@ -19,10 +19,28 @@ type WalletOperation = {
   label?: string;
   error?: string;
   pending?: TransactionRecord;
+  unconfirmedHash?: Hex;
 };
 
 const regularRefreshMs = 12_000;
 const pendingRefreshMs = 4_000;
+
+class UnconfirmedSubmission extends Error {
+  constructor(readonly hash: Hex) {
+    super("The submission could not be confirmed. Check wallet activity before trying again.");
+  }
+}
+
+async function submitSponsored(raw: Hex): Promise<Hex> {
+  const expectedHash = keccak256(raw);
+  try {
+    const { hash } = await api<{ hash: unknown }>("/api/sponsor/broadcast", { raw });
+    if (typeof hash === "string" && hash.toLowerCase() === expectedHash) return expectedHash;
+  } catch (error) {
+    if (error instanceof ApiError && error.status >= 400 && error.status < 500 && error.status !== 408) throw error;
+  }
+  throw new UnconfirmedSubmission(expectedHash);
+}
 
 export function useOnboarding() {
   const { wallet, config } = useWallet();
@@ -34,10 +52,12 @@ export function useOnboarding() {
   const operationId = useRef(0);
   const submissionLocked = useRef(false);
   const identity = useRef(wallet);
+  const auth = useRef<AbortController | null>(null);
   const currentSnapshot = snapshot?.wallet === wallet && !wrongNetwork ? snapshot : undefined;
   const currentOperation = operation?.wallet === wallet && !wrongNetwork ? operation : undefined;
   const status = currentSnapshot?.status;
   const pending = currentOperation?.pending;
+  const recoveringSubmission = !!currentOperation?.unconfirmedHash;
   const indexedHistory = status?.history ?? [];
   const history = pending && indexedHistory.every((record) => record.hash !== pending.hash)
     ? [pending, ...indexedHistory]
@@ -49,6 +69,7 @@ export function useOnboarding() {
       identity.current = null;
       operationId.current++;
       submissionLocked.current = false;
+      auth.current?.abort();
     };
   }, [wallet]);
 
@@ -62,7 +83,11 @@ export function useOnboarding() {
         setSnapshot({ wallet, error: "Atlantic returned an unexpected account or network." });
         return;
       }
-      setSnapshot({ wallet, status: { ...value, history: value.history.filter((record) => isAddressEqual(address, record.wallet)) } });
+      const records = value.history.filter((record) => isAddressEqual(address, record.wallet));
+      setSnapshot({ wallet, status: { ...value, history: records } });
+      setOperation((previous) => previous?.wallet === wallet && previous.unconfirmedHash
+        && records.some((record) => typeof record.hash === "string" && record.hash.toLowerCase() === previous.unconfirmedHash)
+        ? { ...previous, error: undefined, unconfirmedHash: undefined } : previous);
     } catch (error) {
       if (next === requestId.current && !signal?.aborted) {
         setSnapshot((previous) => ({ wallet, status: previous?.wallet === wallet ? previous.status : undefined, error: messageFor(error) }));
@@ -83,7 +108,7 @@ export function useOnboarding() {
     if (!address || wrongNetwork) return;
     const controller = new AbortController();
     let timer: ReturnType<typeof setTimeout>;
-    const interval = inFlight ? pendingRefreshMs : regularRefreshMs;
+    const interval = inFlight || recoveringSubmission ? pendingRefreshMs : regularRefreshMs;
     const poll = () => {
       timer = setTimeout(async () => {
         await refresh(controller.signal);
@@ -92,12 +117,15 @@ export function useOnboarding() {
     };
     poll();
     return () => { controller.abort(); clearTimeout(timer); };
-  }, [address, wrongNetwork, inFlight, refresh]);
+  }, [address, wrongNetwork, inFlight, recoveringSubmission, refresh]);
 
   async function run(label: string, execute: (stillConnected: () => boolean) => Promise<TransactionRecord | void>) {
     if (!wallet || wallet.kind !== "local" || submissionLocked.current) return;
     const current = ++operationId.current;
     submissionLocked.current = true;
+    auth.current?.abort();
+    const controller = new AbortController();
+    auth.current = controller;
     const stillConnected = () => identity.current === wallet && current === operationId.current;
     setOperation((previous) => ({
       wallet,
@@ -108,7 +136,7 @@ export function useOnboarding() {
       await signIn(wallet.address, (message) => {
         if (!stillConnected()) throw new Error("Wallet disconnected.");
         return wallet.signer.signMessage({ message });
-      });
+      }, controller.signal);
       if (!stillConnected()) return;
       const submitted = await execute(stillConnected);
       if (stillConnected() && submitted) {
@@ -117,13 +145,22 @@ export function useOnboarding() {
       if (stillConnected()) await refresh();
     } catch (error) {
       if (stillConnected()) {
-        setOperation((previous) => ({ ...previous, wallet, label: undefined, error: messageFor(error) }));
+        const unconfirmed = error instanceof UnconfirmedSubmission ? error : undefined;
+        setOperation((previous) => ({
+          ...previous,
+          wallet,
+          label: unconfirmed ? "Checking wallet activity…" : undefined,
+          error: unconfirmed?.message ?? messageFor(error),
+          unconfirmedHash: unconfirmed?.hash,
+        }));
+        if (unconfirmed) await refresh();
       }
     } finally {
       if (stillConnected()) {
         submissionLocked.current = false;
         setOperation((previous) => previous?.wallet === wallet ? { ...previous, label: undefined } : previous);
       }
+      if (auth.current === controller) auth.current = null;
     }
   }
 
@@ -179,7 +216,7 @@ export function useOnboarding() {
       if (!stillConnected()) return;
       const raw = await signSponsoredTransaction(fields, wallet.signer);
       if (!stillConnected()) return;
-      const { hash } = await api<{ hash: Hex }>("/api/sponsor/broadcast", { raw });
+      const hash = await submitSponsored(raw);
       return { hash, action, wallet: wallet.address, payer: "unresolved", status: "pending", feeWei: null, blockNumber: null, timestamp: null };
     });
   }

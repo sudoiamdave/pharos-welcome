@@ -1,10 +1,10 @@
 import { readFileSync } from "node:fs";
 import {
-  createPublicClient, encodeDeployData, hexToBytes, bytesToHex, http, keccak256,
+  encodeDeployData, hexToBytes, bytesToHex, keccak256,
   type Abi, type Hex,
 } from "viem";
-import { atlantic, ATLANTIC_CHAIN_ID, ATLANTIC_EXPLORER, ATLANTIC_RPC } from "../src/lib/network";
-import { loadDeployment, requireThat, run, sameAddress, writeJson } from "./atlantic";
+import { ATLANTIC_CHAIN_ID, ATLANTIC_EXPLORER } from "../src/lib/network";
+import { artifactPath, connectAtlantic, evidencePath, loadDeployment, requireThat, run, sameAddress, writeJson } from "./atlantic";
 
 type ImmutableReferences = Record<string, { start: number; length: number }[]>;
 
@@ -22,9 +22,7 @@ function maskImmutables(code: Hex, references: ImmutableReferences = {}) {
 await run(async () => {
   const manifest = loadDeployment();
   requireThat(manifest, "Deploy the Atlantic contracts before checking their bytecode");
-  const rpcUrl = process.env.ATLANTIC_RPC_URL || ATLANTIC_RPC;
-  const client = createPublicClient({ chain: atlantic, transport: http(rpcUrl, { retryCount: 0, timeout: 15_000 }) });
-  requireThat(await client.getChainId() === ATLANTIC_CHAIN_ID, "RPC must report Atlantic chain ID 688689");
+  const { publicClient: client } = await connectAtlantic();
   const finalized = await client.getBlock({ blockTag: "finalized" });
   const roles = [
     ["onboarding", "WelcomeOnboarding"],
@@ -36,7 +34,7 @@ await run(async () => {
     const address = manifest[role];
     const hash = manifest.transactions[role + "Deploy"];
     requireThat(address && hash, `Missing deployment for ${name}`);
-    const artifact = JSON.parse(readFileSync(`out/${name}.sol/${name}.json`, "utf8")) as {
+    const artifact = JSON.parse(readFileSync(artifactPath(name), "utf8")) as {
       abi: Abi;
       bytecode: { object: Hex };
       deployedBytecode: { object: Hex; immutableReferences?: ImmutableReferences };
@@ -65,7 +63,7 @@ await run(async () => {
       addressUrl: ATLANTIC_EXPLORER + "/address/" + address,
     };
   }));
-  const file = "evidence/atlantic-deployments.json";
+  const file = evidencePath("deployments");
   writeJson(file, { chainId: ATLANTIC_CHAIN_ID, finalizedBlock: finalized.number, contracts });
   for (const contract of contracts) console.log(`${contract.name} ${contract.address} verified against ${contract.transactionHash}`);
   console.log(file);

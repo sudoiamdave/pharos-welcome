@@ -4,7 +4,7 @@ import { onboardingAbi, sponsorAbi } from "../lib/contracts";
 import type { ActivationState } from "../lib/model";
 import { ATLANTIC_CHAIN_ID } from "../lib/network";
 import { buildSweep, verifySweep } from "./activation-quote";
-import { checkChain, exists, finalizedBlock, quota, rawReceipt, rawTransaction, submission, tag, type Runtime } from "./chain";
+import { checkChain, exists, finalizedBlock, isHash, quota, rawReceipt, rawTransaction, submission, tag, type Runtime } from "./chain";
 import type { Database } from "./db";
 import { faucetAvailable } from "./faucet-sponsor";
 import { ApiError } from "./http";
@@ -13,6 +13,7 @@ import { sponsorAvailable } from "./sponsor-pool";
 import type { SyncLease } from "./sync-lease";
 
 type Sweep = NonNullable<ActivationState["sweep"]>;
+type FinalizedHead = { number: bigint; hash: Hex };
 type Purpose = "fund" | "warmup-fund" | "enroll";
 type Enrollment = {
   network: string; wallet: Address; invite: string; funded: number; grant: string; sweep: string | null;
@@ -56,9 +57,17 @@ async function operatorWallet(chain: Runtime) {
   return signer;
 }
 
-async function receiptState(chain: Runtime, hash: Hex, block: bigint): Promise<"pending" | "success" | "failed"> {
+async function receiptState(chain: Runtime, hash: Hex, head: FinalizedHead): Promise<"pending" | "success" | "failed"> {
   const receipt = await rawReceipt(chain, hash);
-  if (!receipt || BigInt(receipt.blockNumber) > block) return "pending";
+  if (!receipt) return "pending";
+  const unavailable = () => new ApiError(503, "activation_receipt_unavailable", "Could not verify the activation receipt. Check wallet status again.");
+  if (!isHash(receipt.transactionHash) || receipt.transactionHash.toLowerCase() !== hash.toLowerCase() ||
+      !isHash(receipt.blockHash) || typeof receipt.blockNumber !== "string" || !/^0x[0-9a-f]+$/i.test(receipt.blockNumber) ||
+      (receipt.status !== "0x1" && receipt.status !== "0x0")) throw unavailable();
+  const blockNumber = BigInt(receipt.blockNumber);
+  if (blockNumber > head.number) return "pending";
+  const canonical = blockNumber === head.number ? head : await chain.client.getBlock({ blockNumber });
+  if (canonical.hash.toLowerCase() !== receipt.blockHash.toLowerCase()) throw unavailable();
   return receipt.status === "0x1" ? "success" : "failed";
 }
 
@@ -269,13 +278,13 @@ async function requestSweep(db: Database, chain: Runtime, enrollment: Enrollment
   const funding = await operation(db, chain, wallet, fundingPurpose(chain));
   if (!funding) return { phase: "funding" };
   const block = await finalizedBlock(chain);
-  const fundingResult = await receiptState(chain, funding.hash, block.number);
+  const fundingResult = await receiptState(chain, funding.hash, block);
   const fundingHash = funding.hash;
   if (fundingResult === "failed") return { phase: "failed", fundingHash, message: "The operator funding transfer reverted." };
   if (fundingResult === "pending") return { phase: "funding", fundingHash };
   if (enrollment.sweep_hash) {
     const sweepHash = enrollment.sweep_hash;
-    const result = await receiptState(chain, sweepHash, block.number);
+    const result = await receiptState(chain, sweepHash, block);
     if (result === "failed") return { phase: "failed", fundingHash, sweepHash, message: "The activation transfer reverted." };
     if (result === "pending") return { phase: "confirming", fundingHash, sweepHash };
     const [balance, active] = await Promise.all([
@@ -345,7 +354,8 @@ async function submitOperator(
   });
 }
 
-async function progressEnrollment(db: Database, chain: Runtime, lease: SyncLease, row: Enrollment, block: bigint) {
+async function progressEnrollment(db: Database, chain: Runtime, lease: SyncLease, row: Enrollment, head: FinalizedHead) {
+  const block = head.number;
   const { wallet } = row;
   const scope = { network: row.network, wallet };
   const enrollments = db.collection<Enrollment>("enrollment");
@@ -357,7 +367,7 @@ async function progressEnrollment(db: Database, chain: Runtime, lease: SyncLease
     const previous = await operation(db, chain, wallet, purpose);
     if (!previous && purpose === "warmup-fund" && await exists(chain, wallet)) return finish(1);
     const funding = previous ?? await prepareOperation(db, chain, lease, wallet, purpose, BigInt(row.grant));
-    const status = await receiptState(chain, funding.hash, block);
+    const status = await receiptState(chain, funding.hash, head);
     if (status === "failed") return finish(2);
     if (status === "pending") {
       await submitOperator(db, chain, lease, wallet, purpose, funding);
@@ -365,7 +375,7 @@ async function progressEnrollment(db: Database, chain: Runtime, lease: SyncLease
     }
     const { sweep_raw: raw, sweep_hash: hash } = row;
     if (!raw || !hash) return;
-    const swept = await receiptState(chain, hash, block);
+    const swept = await receiptState(chain, hash, head);
     if (swept === "failed") return finish(2);
     if (swept === "pending") {
       lease.signal.throwIfAborted();
@@ -386,12 +396,12 @@ async function progressEnrollment(db: Database, chain: Runtime, lease: SyncLease
   const [limit] = await quota(chain, wallet, block);
   if (limit > 0) return finish(1);
   const grant = await operation(db, chain, wallet, "enroll") ?? await prepareOperation(db, chain, lease, wallet, "enroll", 0n);
-  const granted = await receiptState(chain, grant.hash, block);
+  const granted = await receiptState(chain, grant.hash, head);
   if (granted === "pending") await submitOperator(db, chain, lease, wallet, "enroll", grant);
   else await finish(granted === "success" ? 1 : 2);
 }
 
-export async function advanceEnrollments(db: Database, chain: Runtime, block: bigint, lease: SyncLease) {
+export async function advanceEnrollments(db: Database, chain: Runtime, head: FinalizedHead, lease: SyncLease) {
   if (!chain.config.operator) return;
   const network = enrollmentNetwork(chain);
   const start = lease.positions.enrollment_after;
@@ -405,7 +415,7 @@ export async function advanceEnrollments(db: Database, chain: Runtime, block: bi
   for (const row of rows) {
     lease.signal.throwIfAborted();
     try {
-      await progressEnrollment(db, chain, lease, row, block);
+      await progressEnrollment(db, chain, lease, row, head);
     } catch (error) {
       if (!(error instanceof ApiError) || error.status >= 500) failed = true;
     }

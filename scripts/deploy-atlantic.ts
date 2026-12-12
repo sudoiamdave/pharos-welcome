@@ -1,15 +1,16 @@
-import { closeSync, existsSync, mkdirSync, openSync, readFileSync, unlinkSync, writeFileSync } from "node:fs";
+import { closeSync, existsSync, mkdirSync, openSync, readFileSync, unlinkSync } from "node:fs";
 import { dirname } from "node:path";
 import {
-  encodeDeployData, encodeFunctionData, formatEther, isAddress, isHex, keccak256, parseEther, toFunctionSelector, zeroAddress,
+  encodeDeployData, encodeFunctionData, formatEther, isAddress, isHex, parseEther, toFunctionSelector, zeroAddress,
   type Abi, type Address, type Hash, type Hex,
 } from "viem";
-import { actionFunctions, playgroundAbi, registryAbi, sponsorAbi } from "../src/lib/contracts";
+import { actionFunctions, onboardingAbi, playgroundAbi, registryAbi, sponsorAbi } from "../src/lib/contracts";
 import { ATLANTIC_CHAIN_ID, SPONSOR_REGISTRY } from "../src/lib/network";
 import {
-  connectAtlantic, deploymentPath, loadDeployment, receiptFor, requireThat, required, run,
-  sameAddress, signer, submitRaw, writeJson, type Deployment,
+  artifactPath, connectAtlantic, deploymentPath, loadDeployment, receiptFor, requireThat, required, run,
+  sameAddress, signOrdinaryTransaction, signer, writeJson, type Deployment, type TransactionIntent,
 } from "./atlantic";
+import { completeDeploymentStep, pendingDeploymentPath } from "./deployment-step";
 
 const rulesGas = 220_000n;
 const defaultFeeCap = 1_000_000_000n;
@@ -17,13 +18,32 @@ const defaultFeeCap = 1_000_000_000n;
 function foundryArtifact(name: string) {
   let value: { abi?: Abi; bytecode?: { object?: Hex } };
   try {
-    value = JSON.parse(readFileSync(`out/${name}.sol/${name}.json`, "utf8"));
+    value = JSON.parse(readFileSync(artifactPath(name), "utf8"));
   } catch {
     throw new Error("Run forge build before deploying contracts");
   }
   requireThat(Array.isArray(value.abi) && value.bytecode?.object && isHex(value.bytecode.object)
     && value.bytecode.object.length > 2, `Invalid Foundry artifact for ${name}`);
   return { abi: value.abi, bytecode: value.bytecode.object };
+}
+
+type Receipt = Awaited<ReturnType<typeof receiptFor>>;
+
+function recordStep(path: string, manifest: Deployment, name: string, hash: Hash, receipt: Receipt, fields?: Partial<Deployment>) {
+  if (receipt.status === "0x1") {
+    if (manifest.transactions[name] === hash && !fields) return manifest;
+    const next = { ...manifest, ...fields, transactions: { ...manifest.transactions, [name]: hash } };
+    writeJson(path, next);
+    return next;
+  }
+  const previous = manifest.failedTransactions?.[name] ?? [];
+  const next = {
+    ...manifest,
+    transactions: Object.fromEntries(Object.entries(manifest.transactions).filter(([key]) => key !== name)),
+    failedTransactions: { ...manifest.failedTransactions, [name]: [...new Set([...previous, hash])] },
+  };
+  writeJson(path, next);
+  return next;
 }
 
 async function deployPlayground() {
@@ -34,45 +54,36 @@ async function deployPlayground() {
   requireThat(sameAddress(owner.address, manifest.owner), "Use the existing Atlantic deployment owner");
   const { publicClient: client } = await connectAtlantic({ batch: true, timeout: 35_000 });
   const path = deploymentPath();
-  const pendingPath = `${path}.playground-tx.lock`;
   const deployed = manifest.transactions.playgroundDeploy;
-  if (deployed) {
+  if (deployed && manifest.playground) {
     const receipt = await receiptFor(client, deployed);
-    requireThat(receipt.status === "0x1" && sameAddress(receipt.contractAddress, manifest.playground), "Saved playground deployment does not match its receipt");
+    requireThat(receipt.status === "0x1" && sameAddress(receipt.from, owner.address)
+      && sameAddress(receipt.contractAddress, manifest.playground), "Saved playground deployment does not match its receipt");
+    const bound = await client.readContract({ address: manifest.playground, abi: playgroundAbi, functionName: "onboarding" });
+    requireThat(sameAddress(bound, onboarding), "Playground is linked to a different registration contract");
     console.log(`SponsoredPlayground ${manifest.playground}\nDeployment ${deployed}`);
     return;
   }
 
-  const raw = existsSync(pendingPath) ? readFileSync(pendingPath, "utf8").trim() : await signPlaygroundDeployment(client, owner, onboarding);
-  requireThat(isHex(raw, { strict: true }), "Invalid saved playground deployment transaction");
-  if (!existsSync(pendingPath)) writeFileSync(pendingPath, raw, { flag: "wx", mode: 0o600 });
-  const hash = keccak256(raw);
-  console.log(`Playground deployment hash ${hash}`);
-  if (!await client.request({ method: "eth_getTransactionByHash", params: [hash] })) await submitRaw(client, raw);
-  const receipt = await receiptFor(client, hash);
-  const playground = receipt.contractAddress;
-  requireThat(receipt.status === "0x1" && playground && sameAddress(receipt.from, owner.address), "Playground creation did not succeed");
-  const bound = await client.readContract({ address: playground, abi: playgroundAbi, functionName: "onboarding" });
-  requireThat(sameAddress(bound, onboarding), "Playground is linked to a different registration contract");
-  writeJson(path, { ...manifest, playground, transactions: { ...manifest.transactions, playgroundDeploy: hash } });
-  unlinkSync(pendingPath);
-  console.log(`SponsoredPlayground ${playground}\nManifest ${path}`);
-}
-
-async function signPlaygroundDeployment(
-  client: Awaited<ReturnType<typeof connectAtlantic>>["publicClient"], owner: ReturnType<typeof signer>, onboarding: Address,
-) {
-  const [head, balance, nonce] = await Promise.all([
-    client.getBlock({ blockTag: "latest" }), client.getBalance({ address: owner.address }),
-    client.getTransactionCount({ address: owner.address, blockTag: "pending" }),
-  ]);
-  requireThat(head.baseFeePerGas && head.baseFeePerGas > 0n, "Atlantic did not report a base fee");
-  const maxFeePerGas = head.baseFeePerGas * 2n;
-  const data = encodeDeployData({ ...foundryArtifact("SponsoredPlayground"), args: [onboarding] });
-  const estimate = await client.estimateGas({ account: owner.address, data, maxFeePerGas, maxPriorityFeePerGas: 0n });
-  const gas = estimate + estimate / 5n;
-  requireThat(balance >= gas * maxFeePerGas, "The owner needs PHRS to cover the deployment gas cap");
-  return owner.signTransaction({ type: "eip1559", chainId: ATLANTIC_CHAIN_ID, data, gas, nonce, maxFeePerGas, maxPriorityFeePerGas: 0n });
+  const targetCode = await client.getCode({ address: onboarding });
+  requireThat(targetCode && targetCode !== "0x", "WelcomeOnboarding code is unavailable");
+  await client.readContract({ address: onboarding, abi: onboardingAbi, functionName: "registered", args: [owner.address] });
+  const intent = { data: encodeDeployData({ ...foundryArtifact("SponsoredPlayground"), args: [onboarding] }) };
+  const receipt = await completeDeploymentStep({
+    client, path, name: "playgroundDeploy", owner: owner.address, intent, saved: deployed,
+    sign: () => signOrdinaryTransaction(client, owner, intent),
+    record: async (hash, result) => {
+      const playground = result.contractAddress;
+      if (result.status === "0x1") {
+        requireThat(playground, "Playground creation did not return a contract address");
+        const bound = await client.readContract({ address: playground, abi: playgroundAbi,
+          functionName: "onboarding", blockNumber: BigInt(result.blockNumber) });
+        requireThat(sameAddress(bound, onboarding), "Playground is linked to a different registration contract");
+      }
+      recordStep(path, manifest, "playgroundDeploy", hash, result, playground ? { playground } : undefined);
+    },
+  });
+  console.log(`SponsoredPlayground ${receipt.contractAddress}\nManifest ${path}`);
 }
 
 async function deploy() {
@@ -101,8 +112,7 @@ async function deploy() {
     sponsor: foundryArtifact("WelcomeSponsor"),
     fixture: foundryArtifact("BoundaryFixture"),
   };
-  const { publicClient: client, wallet } = await connectAtlantic();
-  const ownerClient = wallet(owner);
+  const { publicClient: client } = await connectAtlantic();
   const [latest, ownerWei, registryCode] = await Promise.all([
     client.getBlock({ blockTag: "latest" }), client.getBalance({ address: owner.address }),
     client.getCode({ address: SPONSOR_REGISTRY }),
@@ -117,9 +127,6 @@ async function deploy() {
     requireThat(previous?.sponsor && previous.onboarding && previous.fixture,
       "Deploy the Atlantic contracts before configuring the sponsor");
   }
-  requireThat((previous?.transactions.vaultLock ? ownerWei : ownerWei - depositWei) > 0n,
-    !fundVault ? "Owner needs PHRS for ordinary setup gas" :
-      `Owner needs deployment gas and ${formatEther(depositWei)} PHRS for the registry vault`);
   if (previous) {
     requireThat(sameAddress(previous.owner, owner.address) && sameAddress(previous.issuer, issuer.address)
       && sameAddress(previous.enroller, enroller.address) && sameAddress(previous.nativeCaller, nativeCaller)
@@ -131,7 +138,7 @@ async function deploy() {
   const demoBudgetWei = parseEther("0.5");
   const demoAttemptLimit = 2;
   const demoWalletAllocationWei = BigInt(demoAttemptLimit) * rulesGas * registryFee;
-  const manifest: Deployment = previous ?? {
+  let manifest: Deployment = previous ?? {
     chainId: ATLANTIC_CHAIN_ID,
     registry: SPONSOR_REGISTRY,
     owner: owner.address,
@@ -144,48 +151,50 @@ async function deploy() {
     transactions: {},
   };
   const path = deploymentPath();
-  const save = () => writeJson(path, manifest);
-  const sponsorArgs = [owner.address, issuer.address, enroller.address, SPONSOR_REGISTRY, nativeCaller,
-    globalBudgetWei, demoBudgetWei, demoAttemptLimit, demoWalletAllocationWei] as const;
+  if (!previous) writeJson(path, manifest);
+  const sponsorArgs = manifest.constructorArguments.map((value, index) => [5, 6, 8].includes(index) ? BigInt(value) : value);
   const deployRoles = ["onboarding", "fixture", "sponsor"] as const;
   const fee = { maxFeePerGas: latest.baseFeePerGas * 2n, maxPriorityFeePerGas: 0n };
-  const deploymentGas = new Map<typeof deployRoles[number], bigint>();
-  for (const role of deployRoles) {
-    if (manifest.transactions[`${role}Deploy`]) continue;
-    const data = encodeDeployData({ ...artifacts[role], args: role === "sponsor" ? sponsorArgs : [] });
-    const estimate = await client.estimateGas({ account: owner.address, data, ...fee });
-    deploymentGas.set(role, estimate + estimate / 5n);
+  const hasSavedStep = (name: string) => manifest.transactions[name] || existsSync(pendingDeploymentPath(path, name));
+  const lockIntent = (sponsor: Address): TransactionIntent => ({ to: SPONSOR_REGISTRY, value: depositWei,
+    data: encodeFunctionData({ abi: registryAbi, functionName: "lockFor", args: [sponsor] }) });
+
+  function step(name: string, intent: TransactionIntent, gas?: bigint, fields?: (receipt: Receipt) => Partial<Deployment>) {
+    return completeDeploymentStep({
+      client, path, name, owner: owner.address, intent, saved: manifest.transactions[name],
+      sign: () => signOrdinaryTransaction(client, owner, intent, { ...fee, gas }),
+      record: (hash, receipt) => {
+        manifest = recordStep(path, manifest, name, hash, receipt, receipt.status === "0x1" ? fields?.(receipt) : undefined);
+      },
+    });
   }
-  const deploymentFeeCap = [...deploymentGas.values()].reduce((total, gas) => total + gas * fee.maxFeePerGas, 0n);
-  const plannedDeposit = manifest.transactions.vaultLock ? 0n : depositWei;
-  requireThat(ownerWei > deploymentFeeCap + plannedDeposit,
+
+  const recoveringVault = fundVault && hasSavedStep("vaultLock");
+  if (recoveringVault) {
+    requireThat(manifest.sponsor, "The saved vault deposit has no sponsor in the deployment manifest");
+    await step("vaultLock", lockIntent(manifest.sponsor));
+  }
+  const plannedDeposit = recoveringVault ? 0n : depositWei;
+  const deploymentQuotes = new Map<typeof deployRoles[number], { data: Hex; gas?: bigint }>();
+  for (const role of deployRoles) {
+    if (manifest[role]) continue;
+    const data = encodeDeployData({ ...artifacts[role], args: role === "sponsor" ? sponsorArgs : [] });
+    const estimate = hasSavedStep(`${role}Deploy`) ? undefined : await client.estimateGas({ account: owner.address, data, ...fee });
+    deploymentQuotes.set(role, { data, gas: estimate === undefined ? undefined : estimate + estimate / 5n });
+  }
+  const deploymentFeeCap = [...deploymentQuotes.values()].reduce((total, { gas }) => total + (gas ?? 0n) * fee.maxFeePerGas, 0n);
+  requireThat(ownerWei >= deploymentFeeCap + plannedDeposit,
     `Owner balance cannot cover the deployment fee cap (${formatEther(deploymentFeeCap)} PHRS) and planned deposit`);
   console.log(`Contract deployment fee bound ${formatEther(deploymentFeeCap)} PHRS`);
 
-  async function step(name: string, send: () => Promise<Hash>) {
-    const hash = manifest.transactions[name] ?? await send();
-    manifest.transactions[name] = hash;
-    save();
-    const receipt = await receiptFor(client, hash);
-    requireThat(receipt.status === "0x1", `Deployment step ${name} reverted at ${hash}`);
-    console.log(`${name} ${hash}`);
-    return receipt;
+  for (const [role, { data, gas }] of deploymentQuotes) {
+    await step(`${role}Deploy`, { data }, gas, (receipt) => {
+      requireThat(receipt.contractAddress && isAddress(receipt.contractAddress), `Missing ${role} contract address`);
+      return { [role]: receipt.contractAddress, ...(role === "sponsor" ? { deployedAt: BigInt(receipt.blockNumber).toString() } : {}) };
+    });
   }
-
-  async function deployContract(role: keyof typeof artifacts, args?: readonly unknown[]) {
-    const receipt = await step(`${role}Deploy`, () => ownerClient.deployContract({
-      ...artifacts[role], args, gas: deploymentGas.get(role), ...fee,
-    }));
-    requireThat(receipt.contractAddress && isAddress(receipt.contractAddress), `Missing ${role} contract address`);
-    manifest[role] = receipt.contractAddress;
-    if (role === "sponsor") manifest.deployedAt = BigInt(receipt.blockNumber).toString();
-    save();
-    return receipt.contractAddress;
-  }
-
-  const onboarding = manifest.onboarding ?? await deployContract("onboarding");
-  const fixture = manifest.fixture ?? await deployContract("fixture");
-  const sponsor = manifest.sponsor ?? await deployContract("sponsor", sponsorArgs);
+  const { onboarding, fixture, sponsor } = manifest;
+  requireThat(onboarding && fixture && sponsor, "Deployment contract addresses are incomplete");
   if (contractsOnly) {
     console.log(`Sponsor ${sponsor}\nOnboarding ${onboarding}\nFixture ${fixture}\nManifest ${path}`);
     return;
@@ -200,24 +209,22 @@ async function deploy() {
     feeCap: encodeFunctionData({ abi: sponsorAbi, functionName: "setRegistryGasPrice", args: [registryFee] }),
   };
   const quoted = await Promise.all(Object.entries(setup).map(async ([name, data]) => {
-    const estimate = manifest.transactions[name] ? 0n :
+    const estimate = hasSavedStep(name) ? 0n :
       await client.estimateGas({ account: owner.address, to: sponsor, data, ...fee });
     return { name, data, gas: estimate + estimate / 5n };
   }));
   const setupFeeCap = quoted.reduce((total, { gas }) => total + gas * fee.maxFeePerGas, 0n);
-  requireThat(await client.getBalance({ address: owner.address }) > setupFeeCap + plannedDeposit,
+  requireThat(await client.getBalance({ address: owner.address }) >= setupFeeCap + plannedDeposit,
     `Owner balance cannot cover the configuration fee cap (${formatEther(setupFeeCap)} PHRS) and planned deposit`);
   console.log(`Contract configuration fee bound ${formatEther(setupFeeCap)} PHRS`);
   for (const { name, data, gas } of quoted) {
-    await step(name, () => ownerClient.sendTransaction({ to: sponsor, data, gas, ...fee }));
+    await step(name, { to: sponsor, data }, gas);
   }
   if (configureOnly) {
     console.log(`Sponsor policy configured for ${sponsor}\nManifest ${path}`);
     return;
   }
-  await step("vaultLock", () => ownerClient.writeContract({
-    address: SPONSOR_REGISTRY, abi: registryAbi, functionName: "lockFor", args: [sponsor], value: depositWei,
-  }));
+  if (!recoveringVault) await step("vaultLock", lockIntent(sponsor));
   const locked = await client.readContract({
     address: SPONSOR_REGISTRY, abi: registryAbi, functionName: "lockedBalanceOf", args: [sponsor],
   });

@@ -14,36 +14,68 @@ type WalletContextValue = {
   config: AppConfig | null;
   configError: string | null;
   connectLocal(signer: PrivateKeyAccount): void;
-  connectBrowser(): Promise<void>;
+  connectBrowser(stillRequested: () => boolean): Promise<boolean>;
   switchBrowserNetwork(): Promise<void>;
   disconnect(): void;
 };
 
 export class ApiError extends Error {
-  constructor(message: string, public readonly status: number) {
+  constructor(message: string, public readonly status: number, public readonly code?: string) {
     super(message);
   }
 }
 
-export async function api<T>(path: string, body?: object, signal?: AbortSignal): Promise<T> {
-  const response = await fetch(path, {
-    cache: "no-store",
-    signal,
-    ...(body === undefined ? {} : {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify(body),
-    }),
-  });
-  const data: unknown = await response.json().catch(() => null);
-  if (!response.ok) {
-    const detail = data && typeof data === "object"
-      ? "message" in data ? data.message : "error" in data ? data.error : undefined
-      : undefined;
-    throw new ApiError(typeof detail === "string" ? detail : "The Atlantic service is unavailable. Try again.", response.status);
-  }
+const authPaths = new Set(["/api/auth/challenge", "/api/auth/logout", "/api/auth/session"]);
+let authTail: Promise<void> = Promise.resolve();
 
-  return data as T;
+async function serializedAuth<T>(signal: AbortSignal | undefined, task: () => Promise<T>) {
+  const previous = authTail;
+  let release!: () => void;
+  authTail = new Promise<void>((resolve) => { release = resolve; });
+  try {
+    await previous;
+    signal?.throwIfAborted();
+    return await task();
+  } finally {
+    release();
+  }
+}
+
+export async function api<T>(path: string, body?: object, signal?: AbortSignal): Promise<T> {
+  const execute = async () => {
+    const deadline = new AbortController();
+    const timeout = setTimeout(() => deadline.abort(), 35_000);
+    const requestSignal = signal ? AbortSignal.any([signal, deadline.signal]) : deadline.signal;
+    try {
+      const response = await fetch(path, {
+        cache: "no-store",
+        signal: requestSignal,
+        ...(body === undefined ? {} : {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify(body),
+        }),
+      });
+      const data: unknown = await response.json().catch(() => undefined);
+      requestSignal.throwIfAborted();
+      const payload = data && typeof data === "object" && !Array.isArray(data) ? data as Record<string, unknown> : undefined;
+      if (!response.ok) {
+        const detail = payload?.message ?? payload?.error;
+        const code = typeof payload?.code === "string" ? payload.code : undefined;
+        throw new ApiError(typeof detail === "string" ? detail : "The Atlantic service is unavailable. Try again.", response.status, code);
+      }
+      if (!payload) throw new ApiError("Pharos Welcome returned an invalid response. Try again.", response.status, "invalid_response");
+      return payload as T;
+    } catch (error) {
+      signal?.throwIfAborted();
+      if (deadline.signal.aborted) throw new ApiError("Pharos Welcome took too long to respond. Try again.", 0, "request_timeout");
+      if (error instanceof ApiError) throw error;
+      throw new ApiError("Could not reach Pharos Welcome. Check your connection and try again.", 0, "network_error");
+    } finally {
+      clearTimeout(timeout);
+    }
+  };
+  return authPaths.has(path) ? serializedAuth(signal, execute) : execute();
 }
 
 export function injectedProvider(): EIP1193Provider {
@@ -79,10 +111,13 @@ export async function switchAtlantic(provider: EIP1193Provider) {
   }
 }
 
-export async function signIn(address: Address, sign: (message: string) => Promise<Hex>) {
-  const { message } = await api<{ message: string }>("/api/auth/challenge", { address });
+export async function signIn(address: Address, sign: (message: string) => Promise<Hex>, signal?: AbortSignal) {
+  signal?.throwIfAborted();
+  const { message } = await api<{ message: string }>("/api/auth/challenge", { address }, signal);
+  signal?.throwIfAborted();
   const signature = await sign(message);
-  await api("/api/auth/session", { address, message, signature });
+  signal?.throwIfAborted();
+  await api("/api/auth/session", { address, message, signature }, signal);
 }
 
 export function messageFor(error: unknown) {
@@ -142,10 +177,12 @@ export function WalletProvider({ children }: { children: ReactNode }) {
     setWallet({ kind: "local", address: signer.address, signer });
   }, []);
 
-  const connectBrowser = useCallback(async () => {
+  const connectBrowser = useCallback(async (stillRequested: () => boolean) => {
     const current = ++generation.current;
     const account = await getBrowserAccount(injectedProvider());
-    if (current === generation.current) setWallet({ kind: "browser", ...account });
+    if (current !== generation.current || !stillRequested()) return false;
+    setWallet({ kind: "browser", ...account });
+    return true;
   }, []);
 
   const switchBrowserNetwork = useCallback(async () => {

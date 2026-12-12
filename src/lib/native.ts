@@ -203,13 +203,15 @@ export function encodeSponsoredTransaction(fields: NativeFields, signature: Nati
 }
 
 export async function signSponsoredTransaction(fields: NativeFields, signer: DigestSigner): Promise<Hex> {
-  const hash = nativeSigningHash(fields)
+  const snapshot = checkFields(fields)
+  const signerAddress = address(signer.address, 'signer')
+  const hash = nativeSigningHash(snapshot)
   const signature = checkSignature(parseSignature(bytes(await signer.sign({ hash }), 'sender signature', 65)))
   const sender = await recoverAddress({ hash, signature })
-  if (sender.toLowerCase() !== address(signer.address, 'signer')) {
+  if (sender.toLowerCase() !== signerAddress) {
     throw new Error('Digest signature does not match the selected signer')
   }
-  return encodeSponsoredTransaction(fields, signature)
+  return encodeSponsoredTransaction(snapshot, signature)
 }
 
 function decodeAccessList(value: unknown): AccessList {

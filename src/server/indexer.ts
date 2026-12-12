@@ -1,7 +1,7 @@
 import type { ClientSession, ObjectId, WithId } from "mongodb";
 import { decodeEventLog, getAddress, isAddress, isAddressEqual, zeroAddress, type Address, type Hex } from "viem";
 import { actionFunctions, onboardingAbi, playgroundAbi, playgroundCall, registryAbi, sponsorAbi } from "../lib/contracts";
-import type { ActionId, AdminData, TransactionRecord, TransactionStatus } from "../lib/model";
+import type { ActionId, AdminData, TransactionRecord } from "../lib/model";
 import {
   checkChain, finalizedBlock, historicalBalance, lockedBalance, rawReceipt, rawTransaction, runtime, submission, tag,
   type RawLog, type RawReceipt, type RawTransaction, type Runtime,
@@ -11,16 +11,13 @@ import type { Database } from "./db";
 import { advanceEnrollments } from "./enrollment";
 import { faucetApprovalLog, faucetApprovalMatches } from "./faucet-sponsor";
 import { ApiError } from "./http";
+import { expiredQuoteMessage, refusedQuoteMessage, rejectedWithoutReceipt, type Operation } from "./operations";
 import { classifyReceipt, nativeApproval, reconcilesSponsor, type ReceiptObservation } from "./settlement";
 import { parseVoucherData } from "../lib/voucher";
 import { decodeSignedSponsoredTransaction } from "../lib/native";
 import { FAUCET_SPONSOR } from "../lib/network";
 import { claimSyncLease, type SyncLease } from "./sync-lease";
 
-type Operation = {
-  network: string; hash: Hex; wallet: Address; action: ActionId; raw: Hex; record: TransactionRecord;
-  status: TransactionStatus; updated: number; last_attempt: number; expiry?: number;
-};
 type SettlementEvidence = { before: string; after: string; registryLogCount: number };
 type Receipt = {
   network: string; hash: Hex; wallet: Address; record: TransactionRecord; block: number;
@@ -135,7 +132,9 @@ async function writeReceipts(db: Database, session: ClientSession, network: stri
   })), { session });
   const updated = Date.now();
   await db.collection<Operation>("operations").bulkWrite(accepted.map(({ hash, record }) => ({
-    updateOne: { filter: { network, hash }, update: { $set: { status: record.status, updated }, $unset: { refusedBeforeInclusion: "" } } },
+    updateOne: { filter: { network, hash }, update: {
+      $set: { status: record.status, updated, record }, $unset: { refusedBeforeInclusion: "", retryableBeforeReceipt: "" },
+    } },
   })), { session });
 }
 
@@ -256,7 +255,8 @@ async function indexBlock(db: Database, chain: Runtime, lease: SyncLease, block:
   if (source.some((log) => !same(log.blockHash, header.hash) || BigInt(log.blockNumber) !== block)) {
     throw new Error("Canonical logs unavailable");
   }
-  const hashes = [...new Set<Hex>([...extra, ...source.filter((log) => relevant(log, chain)).map((log) => log.transactionHash)])];
+  const hashes = [...new Set([...extra, ...source.filter((log) => relevant(log, chain)).map((log) => log.transactionHash)]
+    .map((hash) => hash.toLowerCase() as Hex))];
   const canonical = new Set(header.transactions.map((hash) => hash.toLowerCase()));
   const observations: Matched[] = [];
   for (let offset = 0; offset < hashes.length; offset += 6) {
@@ -342,7 +342,7 @@ async function refreshUnresolved(db: Database, chain: Runtime, lease: SyncLease)
   // history from the deployment block.
   const receipts = db.collection<Receipt>("receipts");
   const next = (after: number) => receipts.findOne({
-    network: chain.config.network, canonical_approval: true, settlement: null, block: { $gt: after },
+    network: chain.config.network, canonical_approval: true, "record.payer": "unresolved", block: { $gt: after },
   }, { sort: { block: 1 }, projection: { block: 1, hash: 1, _id: 0 } });
   const start = lease.positions.unresolved_after;
   const first = await next(start) ?? (start === -1 ? null : await next(-1));
@@ -370,17 +370,23 @@ async function refreshMissing(db: Database, chain: Runtime, lease: SyncLease, ro
     : BigInt(row.expiry);
   const operations = db.collection<Operation>("operations");
   const pending = { _id: row._id, status: "pending" as const };
+  const reject = (message: string, lastAttempt: number) => lease.write(db, (session) => operations.updateOne(
+    { ...pending, last_attempt: lastAttempt },
+    { $set: rejectedWithoutReceipt(row.record, message, chain.config.faucetWarmup === true, now) },
+    { session },
+  ));
   if (expiry > BigInt(Math.floor(now / 1000))) {
     const result = await lease.write(db, (session) => operations.updateOne(
       { ...pending, last_attempt: row.last_attempt }, { $set: { last_attempt: now } }, { session },
     ));
     lease.signal.throwIfAborted();
-    if (result.matchedCount) await submission(chain, row.raw, row.hash);
+    if (!result.matchedCount) return;
+    if (await submission(chain, row.raw, row.hash) === "refused" &&
+        !await rawTransaction(chain, row.hash) && !await rawReceipt(chain, row.hash)) {
+      await reject(refusedQuoteMessage, now);
+    }
   } else if (now - row.updated > 600_000) {
-    const record: TransactionRecord = { ...row.record, status: "rejected", note: "The quote expired before a finalized receipt appeared." };
-    await lease.write(db, (session) => operations.updateOne(pending, {
-      $set: { updated: now, status: "rejected", record },
-    }, { session }));
+    await reject(expiredQuoteMessage, row.last_attempt);
   }
 }
 
@@ -422,7 +428,7 @@ export async function runSync(db: Database, config: Deployment, minIntervalMs = 
     const head = await finalizedBlock(chain);
     if (head.number === null) throw new Error("Finalized block unavailable");
     const tasks = [
-      ["enrollments", advanceEnrollments(db, chain, head.number, lease)],
+      ["enrollments", advanceEnrollments(db, chain, head, lease)],
       ["pending transactions", refreshPending(db, chain, lease, head.number)],
       ["chain history", backfill(db, chain, lease, head.number)],
       ["archive reconciliation", refreshUnresolved(db, chain, lease)],
@@ -466,7 +472,7 @@ export async function history(db: Database, chain: Runtime, wallet?: Address): P
 }
 
 export async function transactionRecord(db: Database, chain: Runtime, hash: Hex): Promise<TransactionRecord | null> {
-  const filter = { network: chain.config.network, hash };
+  const filter = { network: chain.config.network, hash: hash.toLowerCase() as Hex };
   const options = { projection: { record: 1, _id: 0 } };
   const queued = await db.collection<Operation>("operations").findOne(filter, options);
   const indexed = await db.collection<Receipt>("receipts").findOne(filter, options);

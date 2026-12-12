@@ -43,7 +43,7 @@ const indexes: Record<string, IndexDescription[]> = {
     { key: { network: 1, hash: 1 }, unique: true },
     { key: { network: 1, wallet: 1, block: -1 } },
     { key: { network: 1, block: -1 } },
-    { key: { network: 1, canonical_approval: 1, settlement: 1, block: 1 } },
+    { key: { network: 1, canonical_approval: 1, "record.payer": 1, block: 1 } },
   ],
   registrations: [{ key: { network: 1, wallet: 1 }, unique: true }],
   rule_keys: [{ key: { network: 1, target: 1, selector: 1 }, unique: true }],

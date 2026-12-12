@@ -1,4 +1,5 @@
 import type { Address, Hex } from "viem";
+import type { NativeFieldsJSON } from "./native";
 
 export type ActionId = "register" | "claimBadge" | "runTest";
 export type SponsorshipMode = "welcome" | "faucet-warmup";
@@ -60,18 +61,7 @@ export type WalletStatus = {
   sponsorshipMode?: SponsorshipMode;
 };
 
-export type NativeFieldsJson = {
-  chainId: number;
-  nonce: string;
-  maxPriorityFeePerGas: string;
-  maxFeePerGas: string;
-  gasLimit: string;
-  to: Address;
-  value: string;
-  data: Hex;
-  payer: Address;
-  payerData: Hex;
-};
+export type NativeFieldsJson = NativeFieldsJSON;
 
 export type SponsorQuote = { transaction: NativeFieldsJson; expiresAt: number };
 

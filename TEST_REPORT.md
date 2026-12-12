@@ -1,5 +1,50 @@
 # Test report
 
+## Full-stack audit remediation
+
+The adversarial audit used `af80e22280ca245a184dc23dedda4c909ab61f18` as its source baseline. It traced the landing and Guide, sponsor console, receipt recovery, native transaction helpers, contracts, and deployment CLIs end to end. Regression coverage accompanies the critical and high severity fixes and the state-changing paths below.
+
+| ID | Severity | Layer | Defect | Status |
+| --- | --- | --- | --- | --- |
+| BUG-001 | HIGH | SDK | Deployment saved owner transaction hashes only after the send response, so a lost response could resend with a fresh nonce. | Fixed by journaling exact signed bytes, validating the saved intent, and reconciling receipts before rebroadcast. |
+| BUG-002 | HIGH | Backend | The warmup outbox ignored retryable refusals and expired quotes, so unchanged signed bytes could be rejected forever. | Fixed by marking non-indexed refusals and expired quotes re-quotable under the existing authorization and attempt cap. |
+| BUG-003 | MEDIUM | Backend | A transient operator RPC failure was treated as a definitive rejection and could delete the only signed activation transfer. | Fixed by keeping temporary transport and admission errors in the recoverable outbox state. |
+| BUG-004 | MEDIUM | Backend | Fee attribution stopped retrying a canonical sponsor approval once an unresolved evidence snapshot existed. | Fixed by retrying unresolved payers by canonical approval and preserving verified attribution. |
+| BUG-005 | MEDIUM | SDK | Native signing re-read mutable transaction fields after awaiting the signer. | Fixed by snapshotting validated fields and the signer address before the first await. |
+| BUG-006 | MEDIUM | Frontend | Browser API requests had no deadline, and invalid success bodies were coerced into typed results. | Fixed with bounded fetches and body reads, caller cancellation, and typed transport, timeout, and invalid-response errors. |
+| BUG-007 | MEDIUM | UX Flow | Closing the wallet dialog could still commit a delayed provider account result. | Fixed by guarding the provider state update with the current connection operation. |
+| BUG-008 | MEDIUM | Frontend | Concurrent sponsor-console refreshes could let an older response replace newer dashboard data. | Fixed by superseding stale refreshes, including their error paths. |
+| BUG-009 | MEDIUM | Frontend | The Guide trusted the broadcast response hash and left errors beside later authoritative receipts. | Fixed by correlating responses and receipts with the hash of the signed bytes and clearing uncertain state on confirmation. |
+| BUG-010 | MEDIUM | SDK | Verification CLIs wrote proof hashes after dispatch or finality, losing evidence when a later read failed. | Fixed by journaling signed hashes before sending and preserving partial submission evidence. |
+| BUG-011 | MEDIUM | Backend | JSON body reads could wait indefinitely on stalled upstream I/O. | Fixed with a five-second body deadline, abort handling, a byte bound, and reader release. |
+| BUG-012 | MEDIUM | Backend | An invalid optional signer scalar escaped settings parsing and broke public status reads. | Fixed by treating unusable optional keys as unavailable signers without exposing key material. |
+| BUG-013 | LOW | SDK | Receipt and transaction lookups compared textual hashes, so letter case changed the result. | Fixed by canonical lowercase hash keys and byte-equivalent comparisons. |
+| BUG-014 | LOW | Contract | SponsoredPlayground accepted a no-code onboarding target and failed later at registration reads. | Fixed with a constructor code check and a Foundry regression test. |
+| BUG-015 | LOW | SDK | Deployment manifests and evidence paths bypassed shared validation and output handling. | Fixed with schema validation at the boundary and shared artifact, evidence, and RPC helpers. |
+
+The post-remediation review found two more recovery gaps, both fixed here.
+
+| ID | Severity | Layer | Defect | Status |
+| --- | --- | --- | --- | --- |
+| BUG-016 | MEDIUM | Frontend | A delayed sign-in or logout response could overwrite the browser session after the wallet changed. | Fixed by serializing authentication requests and threading an abort signal through `signIn` and both wallet flows. |
+| BUG-017 | MEDIUM | SDK | Deployment recovery could stop at an RPC lookup error before checking whether the journaled transaction had already finalized. | Fixed by checking receipt and transaction lookups before rebroadcast and after an already-included send error. |
+
+### Verification after remediation
+
+| Check | Result |
+| --- | --- |
+| `npm run typecheck` | Passed with no TypeScript errors. |
+| `npm test` | 103 Vitest tests passed across 9 files against an isolated MongoDB replica set. |
+| `npm run test:coverage` | 103 tests passed. V8 reported 90.63% line, 83.93% branch, 86.92% statement, and 93.96% function coverage. |
+| `npm run test:contracts` | 19 Foundry tests passed, including 256-run fuzzing for sponsor approvals. |
+| `npm run build` | Next.js production build and TypeScript checking passed. |
+| `npm run test:e2e -- --workers=1` | All 30 Chromium tests passed serially. A six-worker run had one menu-focus timing failure that passed alone and in the serial suite. |
+| `npm audit --audit-level=moderate` | Reported zero vulnerabilities. |
+
+Changed files: `contracts/SponsoredPlayground.sol`, `test/SponsoredPlayground.t.sol`, `src/components/{admin-console,use-onboarding,wallet-dialog,wallet-provider}.tsx`, `src/lib/{model,native}.ts`, `src/server/{chain,config,db,enrollment,http,indexer,operations,sponsorship}.ts`, `scripts/{atlantic,check-deployments,deploy-atlantic,deployment-step,verify-atlantic}.ts`, `tests/{atlantic-cli,backend-routes,backend,client-api,configured-backend,indexer,native}.test.ts`, `e2e/{admin-review,wallet-flow}.spec.ts`, `DEPLOYMENT.md`, and this report.
+
+The sections below record earlier release snapshots and remain for historical evidence.
+
 ## Sequential Guide checks
 
 Playwright passed 26 tests. The new visitor journey at 320 px creates a fresh test wallet with an encrypted backup, then progresses through activation, on-chain registration, test submission, and receipt. API fixtures verify that the same new address signs the activation return and both native `0x53` envelopes. They exercise pending and failed receipts, a mismatched quote target, and exhausted test allowance. [Browser test](e2e/wallet-flow.spec.ts)

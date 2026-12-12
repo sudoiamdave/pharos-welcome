@@ -11,6 +11,7 @@ import { activationStatus, warmupActivationIssue } from "./enrollment";
 import { faucetAvailable, faucetActionGas } from "./faucet-sponsor";
 import { ApiError } from "./http";
 import { history } from "./indexer";
+import { expiredQuoteMessage, refusedQuoteMessage, rejectedWithoutReceipt, type Operation } from "./operations";
 import { sponsorAvailable } from "./sponsor-pool";
 
 const actions = ["register", "claimBadge"] as const;
@@ -19,13 +20,6 @@ const maxWarmupSubmissions = 3;
 type Quote = {
   network: string; digest: Hex; wallet: Address; action: ActionId;
   expiry: number; expiresAt: Date; nonce: string; quoteId?: string;
-};
-
-type Operation = {
-  network: string; hash: Hex; wallet: Address; action: ActionId; raw: Hex;
-  nonce: string; expiry?: number; record: TransactionRecord; status: TransactionRecord["status"];
-  updated: number; last_attempt: number;
-  quoteId?: string; submissions?: number; refusedBeforeInclusion?: true;
 };
 
 type SignedTransaction = Awaited<ReturnType<typeof decodeSignedSponsoredTransaction>>;
@@ -246,8 +240,10 @@ export async function prepare(db: Database, chain: Runtime, wallet: Address, act
 }
 
 function checkPreviousSubmission(existing: Operation | null, warmup: boolean) {
-  if (existing?.status === "rejected" && (!warmup || !existing.refusedBeforeInclusion ||
-      (existing.submissions ?? 1) >= maxWarmupSubmissions)) {
+  if (existing?.status !== "rejected") return existing;
+  const retryable = existing.record.blockNumber === null && (existing.retryableBeforeReceipt ||
+    existing.refusedBeforeInclusion || existing.record.note === expiredQuoteMessage);
+  if (!warmup || !retryable || (existing.submissions ?? 1) >= maxWarmupSubmissions) {
     throw new ApiError(422, "rpc_rejected", warmup
       ? "Atlantic rejected this transaction." : "Atlantic rejected this request. Prepare a new quote.");
   }
@@ -298,7 +294,9 @@ async function recordSubmission(
         status: "pending" as const, updated: now, last_attempt: now,
         ...(warmup ? { quoteId: quote.quoteId, submissions: submissions + 1 } : {}),
       };
-      if (previous) await operations.updateOne(lookup, { $set: pending, $unset: { refusedBeforeInclusion: "" } }, { session });
+      if (previous) await operations.updateOne(lookup, {
+        $set: pending, $unset: { refusedBeforeInclusion: "", retryableBeforeReceipt: "" },
+      }, { session });
       else await operations.insertOne({ ...lookup, ...pending }, { session });
       return { record, retried: !!previous };
     });
@@ -333,9 +331,8 @@ export async function broadcast(db: Database, chain: Runtime, wallet: Address, r
   const sent = await submission(chain, raw, hash);
   if (sent === "refused") {
     if (await rawTransaction(chain, hash) || await rawReceipt(chain, hash)) return { hash };
-    const rejected: TransactionRecord = { ...pending.record, status: "rejected", note: "The RPC rejected this request before a receipt was available." };
     const result = await db.collection<Operation>("operations").updateOne({ network, hash, wallet, status: "pending" }, {
-      $set: { status: rejected.status, record: rejected, ...(warmup ? { refusedBeforeInclusion: true } : {}) },
+      $set: rejectedWithoutReceipt(pending.record, refusedQuoteMessage, warmup),
     });
     if (result.matchedCount) throw new ApiError(422, "rpc_rejected", "Atlantic rejected this request. Refresh the wallet before retrying.");
   }

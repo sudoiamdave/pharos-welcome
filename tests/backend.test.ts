@@ -1,7 +1,7 @@
 import { MongoMemoryServer } from "mongodb-memory-server-core";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { generatePrivateKey, privateKeyToAccount } from "viem/accounts";
-import { limitRequests } from "../src/server/http";
+import { input, limitRequests } from "../src/server/http";
 import { createChallenge, hashText, sessionAddress, startSession } from "../src/server/session";
 import { buildSweep, verifySweep } from "../src/server/activation-quote";
 import { openDatabase } from "../src/server/db";
@@ -12,6 +12,23 @@ import { openTestDatabase } from "./mongo-test";
 const origin = "http://localhost:3000";
 const user = privateKeyToAccount(generatePrivateKey());
 const operator = privateKeyToAccount(generatePrivateKey());
+
+it("finishes reading an interrupted JSON request with a typed timeout", async () => {
+  vi.useFakeTimers();
+  try {
+    const body = new ReadableStream<Uint8Array>({
+      start(controller) { controller.enqueue(new TextEncoder().encode("{")); },
+    });
+    const request = new Request(`${origin}/api/enroll`, {
+      method: "POST", headers: { "Content-Type": "application/json" }, body, duplex: "half",
+    } as RequestInit);
+    const checked = expect(input(request)).rejects.toMatchObject({ status: 408, code: "body_timeout" });
+    await vi.advanceTimersByTimeAsync(5_000);
+    await checked;
+  } finally {
+    vi.useRealTimers();
+  }
+});
 
 it("rejects standalone MongoDB before reporting storage ready", async () => {
   const standalone = await MongoMemoryServer.create({

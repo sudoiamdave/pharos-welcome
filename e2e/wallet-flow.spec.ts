@@ -540,6 +540,76 @@ test("an extension can inspect its balance and the Guide keeps its signing-walle
   await expect(page.getByRole("button", { name: "Sign and register" })).toBeEnabled();
 });
 
+test("closing the wallet menu cancels a delayed extension connection", async ({ page }) => {
+  const fixture = makeFixture();
+  await page.addInitScript(({ address, chain }) => {
+    Object.defineProperty(window, "ethereum", { value: {
+      request: ({ method }: { method: string }) => {
+        if (method === "eth_requestAccounts") return new Promise((resolve) => {
+          window.addEventListener("wallet-test-approved", () => resolve([address]), { once: true });
+          document.documentElement.dataset.walletPrompt = "open";
+        });
+        if (method === "eth_chainId") return Promise.resolve(chain);
+        throw new Error("Unsupported browser test method");
+      },
+    } });
+  }, { address: fixture.address, chain: numberToHex(chainId) });
+  await page.route("**/api/config", (route) => route.fulfill({ json: fixture.config }));
+  await page.route("**/api/wallet?**", (route) => route.fulfill({ json: fixture.status }));
+
+  await page.goto("/demo");
+  await page.getByRole("button", { name: "Other wallet options" }).click();
+  const dialog = page.getByRole("dialog", { name: "Connect your wallet" });
+  await dialog.getByRole("button", { name: /View a browser wallet/ }).click();
+  await expect(page.locator("html")).toHaveAttribute("data-wallet-prompt", "open");
+  await page.keyboard.press("Escape");
+  await expect(dialog).toBeHidden();
+  await page.evaluate(() => {
+    window.dispatchEvent(new Event("wallet-test-approved"));
+    return new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(resolve)));
+  });
+  await expect(page.getByRole("heading", { name: "Create your test wallet" })).toBeVisible({ timeout: 3_000 });
+});
+
+for (const acknowledgement of ["lost", "mismatched"] as const) {
+  test(`a ${acknowledgement} submission acknowledgement reconciles to the signed hash`, async ({ page }) => {
+    const fixture = makeFixture();
+    let finalized = false;
+    let record: TransactionRecord | undefined;
+    await page.route("**/api/config", (route) => route.fulfill({ json: fixture.config }));
+    await page.route("**/api/wallet?**", (route) => route.fulfill({ json: {
+      ...fixture.status, registered: finalized,
+      history: finalized && record ? [record] : [],
+    } }));
+    await mockAuth(page, fixture.address);
+    await page.route("**/api/sponsor/prepare", (route) => route.fulfill({ json: {
+      transaction: {
+        chainId, nonce: "1", maxPriorityFeePerGas: "0", maxFeePerGas: "1000000000", gasLimit: "175000",
+        to: fixture.config.onboarding, value: "0", data: encodeFunctionData({ abi: onboardingAbi, functionName: "register" }),
+        payer: fixture.config.sponsor, payerData: "0x",
+      },
+      expiresAt: Math.floor(Date.now() / 1000) + 60,
+    } }));
+    await page.route("**/api/sponsor/broadcast", async (route) => {
+      const { hash, sender } = await decodeSignedSponsoredTransaction(route.request().postDataJSON().raw as Hex);
+      record = { hash, wallet: sender, action: "register", status: "confirmed", payer: "sponsor", feeWei: "42000000000000", blockNumber: "1", timestamp: null };
+      if (acknowledgement === "lost") await route.abort("connectionreset");
+      else await route.fulfill({ json: { hash: `0x${"a".repeat(64)}` } });
+    });
+
+    await connectKeyfile(page, fixture);
+    await page.getByRole("button", { name: "Sign and register" }).click();
+    const guide = page.getByRole("tabpanel", { name: "Guide" });
+    await expect(guide.getByRole("alert")).toBeVisible({ timeout: 3_000 });
+    await expect(guide.getByRole("heading", { name: "Confirming your registration" })).toBeHidden();
+    finalized = true;
+    await page.getByText("Wallet activity", { exact: true }).click();
+    await page.getByRole("button", { name: "Refresh transactions" }).click();
+    await expect(guide.getByText("Sponsored transaction confirmed", { exact: true })).toBeVisible();
+    await expect(guide.getByRole("alert")).toBeHidden({ timeout: 3_000 });
+  });
+}
+
 test("reconnecting restores a pending registration and keeps a failed receipt out of success", async ({ page }) => {
   const fixture = makeFixture();
   const registration: TransactionRecord = {
