@@ -208,6 +208,39 @@ test("campaign warmup signs for FaucetSponsor and shows the verified payer and u
   await expect(page.getByRole("dialog").getByText("FaucetSponsor", { exact: true })).toBeVisible();
 });
 
+test("importing an account key connects the exact address and downloads an encrypted backup", async ({ page }) => {
+  const fixture = makeFixture();
+  const key = generatePrivateKey();
+  const account = privateKeyToAccount(key);
+
+  await page.route("**/api/config", (route) => route.fulfill({ json: fixture.config }));
+  await page.route("**/api/wallet?**", (route) => {
+    const address = new URL(route.request().url()).searchParams.get("address");
+    expect(address).toBe(account.address);
+    return route.fulfill({ json: {
+      ...fixture.status, address: account.address, active: true, eligibility: "eligible",
+      limit: 1, remaining: 1, actions: [{ id: "register", eligible: true }],
+    } });
+  });
+  await mockAuth(page, account.address);
+
+  await page.goto("/demo");
+  await page.getByRole("button", { name: "Other wallet options" }).click();
+  const menu = page.getByRole("dialog", { name: "Connect your wallet" });
+  await menu.getByRole("button", { name: /Import account key/ }).click();
+  const dialog = page.getByRole("dialog", { name: "Import account key" });
+  await dialog.getByLabel("Private key").fill(key);
+  await dialog.getByLabel("Backup password").fill(password);
+  await dialog.getByLabel("Confirm password").fill(password);
+
+  const backupReady = page.waitForEvent("download");
+  await dialog.getByRole("button", { name: "Import wallet and download backup" }).click();
+  expect((await backupReady).suggestedFilename()).toBe(`pharos-atlantic-${account.address.slice(2, 10)}.json`);
+  await expect(dialog).toBeHidden();
+  await expect(currentStep(page)).toHaveText(/Join sponsorship/);
+  await expect(page.getByRole("heading", { name: "Register your wallet" })).toBeVisible();
+});
+
 test("a new visitor creates a wallet and advances through activation, registration, and a sponsored test", async ({ page }) => {
   const fixture = makeFixture();
   const playground = privateKeyToAccount(generatePrivateKey()).address;

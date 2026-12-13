@@ -17,6 +17,7 @@
     "test:contracts": "forge test",
     "deploy:atlantic": "tsx scripts/deploy-atlantic.ts",
     "verify:atlantic": "tsx scripts/verify-atlantic.ts",
+    "verify:boundaries": "forge test --match-test 'testDeniesInvalidRequestsWithoutChargingOtherWallets|testVoucherBindsCalldataAndExpires|testFinalWalletSlotAcceptsOnlyOneOrderedRequestAndBRemainsAvailable|testApprovedApplicationRevertKeepsAuthorizationDebit' -vv && ATLANTIC_EVIDENCE_DIR=\"$(mktemp -d)\" npm run verify:atlantic -- --assigned-proof 0xd64ec54578c5926a9861a576bbe98039027880a188d52b4977db1d0f57c2b1dc 0x020bba2b53fb1f2b9cada553e6869f929ecb02858516983b08a0089884eebaa0 0xe3d90f526883d2f3cbc8c7281086a184056ec14bafec072d754485a0d6e368c4",
     "verify:contracts": "tsx scripts/check-deployments.ts",
     "db:init": "tsx scripts/init-database.ts"
   },

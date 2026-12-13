@@ -4,7 +4,7 @@ Open **Start onboarding** on Pharos Welcome. The Guide shows the next action for
 
 | Step | What to do | What to verify |
 | --- | --- | --- |
-| Wallet | Select **Create test wallet** and choose a password for the encrypted backup. The Guide connects the newly generated wallet automatically. Use **Other wallet options** to unlock your own previous backup. | The Guide advances to **Join sponsorship**. **Wallet details** shows the address, network, and balance. |
+| Wallet | Select **Create test wallet** and choose a password for the encrypted backup. The Guide connects the newly generated wallet automatically. Use **Other wallet options** to unlock your own previous backup, or choose **Import account key** to paste the testnet key for an extension address that cannot raw-sign. | The Guide advances to **Join sponsorship**. **Wallet details** shows the address, network, and balance. |
 | Join sponsorship | For a fresh wallet, select **Request activation**, then **Sign activation transfer** to return the unused PHRS. Select **Sign and register** to add the wallet to the app’s on-chain registry. | After activation and return, a fresh wallet has 0 PHRS. The Guide waits for registration to confirm before offering the test. Already-active wallets go straight to registration. |
 | Run a test | Select **Sign and run test**. | The pending test opens the **Receipt** step. The on-chain counter increases after a successful `runTest()`. |
 | Receipt | Check the status, fee payer, and remaining tests. Use **View test receipt** to open the Atlantic Explorer link. | The successful native `0x53` receipt identifies the wallet and its `TestRun` event. The Guide shows the reconciled FaucetSponsor fee when verified. |
