@@ -27,6 +27,20 @@ test("the demo opens in Guide with only the wallet step available", async ({ pag
   await expect(page.getByRole("button", { name: "Sign and register" })).toHaveCount(0);
 });
 
+test("the demo warns about raw eth_sign and opens the import options", async ({ page }) => {
+  await page.goto("/demo");
+  const notice = page.getByRole("status", { name: "Wallet signing notice" });
+  await expect(notice).toBeVisible();
+  await expect(notice).toContainText("Most wallets block raw eth_sign");
+  await notice.getByRole("button", { name: "Open wallet options" }).click();
+  await expect(page.getByRole("dialog", { name: "Connect your wallet" })).toBeVisible();
+  await page.getByRole("button", { name: "Close wallet menu" }).click();
+  await notice.getByRole("button", { name: "Dismiss wallet signing notice" }).click();
+  await expect(notice).toBeHidden();
+  await page.reload();
+  await expect(page.getByRole("status", { name: "Wallet signing notice" })).toBeHidden();
+});
+
 test("the demo exposes the finalized FaucetSponsor registration on a narrow viewport", async ({ page }) => {
   await page.setViewportSize({ width: 320, height: 740 });
   await page.goto("/demo");

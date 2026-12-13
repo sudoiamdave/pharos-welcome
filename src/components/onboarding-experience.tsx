@@ -1,6 +1,6 @@
 "use client";
 
-import { Waves } from "lucide-react";
+import { Waves, X } from "lucide-react";
 import dynamic from "next/dynamic";
 import { useEffect, useRef, useState, type KeyboardEvent, type ReactNode } from "react";
 import { ATLANTIC_EXPLORER } from "../lib/network";
@@ -78,11 +78,45 @@ function Demo({ check, connect, explorer, proof }: {
 export function OnboardingExperience({ proof }: { proof?: ReactNode }) {
   const { config, wallet } = useWallet();
   const [walletDialog, setWalletDialog] = useState<"create" | "menu" | null>(null);
+  const [noticeReady, setNoticeReady] = useState(false);
+  const [noticeDismissed, setNoticeDismissed] = useState(false);
   const check = useOnboarding();
   const explorer = config?.explorerUrl ?? ATLANTIC_EXPLORER;
+
+  useEffect(() => {
+    try {
+      setNoticeDismissed(window.localStorage.getItem("pharos-wallet-signing-notice") === "1");
+    } catch {
+      // Storage can be unavailable in privacy modes; keep the notice visible.
+    }
+    setNoticeReady(true);
+  }, []);
+
+  function dismissNotice() {
+    setNoticeDismissed(true);
+    try {
+      window.localStorage.setItem("pharos-wallet-signing-notice", "1");
+    } catch {
+      // The dismissal still applies for this page view.
+    }
+  }
+
+  const showSigningNotice = noticeReady && !noticeDismissed && wallet?.kind !== "local";
   return (
     <>
       <Demo check={check} connect={setWalletDialog} explorer={explorer} proof={proof} />
+      {showSigningNotice && (
+        <aside className="signing-notice" role="status" aria-live="polite" aria-label="Wallet signing notice">
+          <div>
+            <strong>Most wallets block raw eth_sign</strong>
+            <p>Rabby and current MetaMask cannot sign the native Pharos digest. To keep your address, import its Atlantic key under Other wallet options.</p>
+            <button className="text-button" type="button" onClick={() => setWalletDialog("menu")}>Open wallet options</button>
+          </div>
+          <button className="icon-button" type="button" aria-label="Dismiss wallet signing notice" onClick={dismissNotice}>
+            <X size={17} aria-hidden="true" />
+          </button>
+        </aside>
+      )}
       <WalletDialog
         open={walletDialog !== null}
         initialMode={walletDialog ?? "menu"}

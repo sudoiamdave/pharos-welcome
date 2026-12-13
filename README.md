@@ -6,6 +6,8 @@
 
 Built for **Build Gasless on Pharos — Track 1, Custom `willPay` Policy Contract**. [Campaign rules](https://daffy-helicona-72b.notion.site/Build-Gasless-on-Pharos-Developer-Challenge-42be6346f1e880538bc4d1da4389ca72)
 
+> **Wallet signing note:** Most browser wallets, including Rabby and current MetaMask, no longer support the raw `eth_sign` call that Pharos native `0x53` requires. Use **Other wallet options → Import account key** to keep the same Atlantic address; the key stays local and an encrypted backup is downloaded. The live demo also shows this as a dismissible notice.
+
 ## Why this exists
 
 New users usually need gas before they can try a dApp. Pharos native `0x53` sponsorship flips that: the application asks a payer policy whether it will cover the fee, and the payer can sponsor the exact call. The hard part is not the happy path. It is making sponsorship safe enough to reuse:
