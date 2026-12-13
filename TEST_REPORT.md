@@ -34,11 +34,11 @@ The post-remediation review found two more recovery gaps, both fixed here.
 | Check | Result |
 | --- | --- |
 | `npm run typecheck` | Passed with no TypeScript errors. |
-| `npm test` | 104 Vitest tests passed across 9 files against an isolated MongoDB replica set, including browser-sent activation sweeps validated by transaction hash. |
+| `npm test -- --no-file-parallelism` | 107 Vitest tests passed across 10 files against an isolated MongoDB replica set, including browser-sent activation sweeps validated by transaction hash and account-key import. |
 | `npm run test:coverage` | 103 tests passed. V8 reported 90.63% line, 83.93% branch, 86.92% statement, and 93.96% function coverage. |
 | `npm run test:contracts` | 19 Foundry tests passed, including 256-run fuzzing for sponsor approvals. |
 | `npm run build` | Next.js production build and TypeScript checking passed. |
-| `npm run test:e2e -- --workers=2` | All 31 Chromium tests passed. New coverage proves a browser wallet signs the session challenge plus the raw native digest and reaches broadcast; a prefixed-only wallet is rejected before broadcast. |
+| `npm run test:e2e -- --workers=2` | All 33 Chromium tests passed. Coverage proves a browser wallet signs the session challenge plus the raw native digest and reaches broadcast; a prefixed-only wallet is rejected before broadcast; and importing an account key keeps the exact address while downloading an encrypted backup. |
 | `npm audit --audit-level=moderate` | Reported zero vulnerabilities. |
 | `npm run verify:contracts` | Matched the current creation input and runtime bytecode of all four deployments, including the audit-hardened `SponsoredPlayground` at `0x75eee9a3cee423cf2e92435c27e2cb5d89a3dcad` in block 34,506,529. [Deployment evidence](evidence/atlantic-deployments.json) |
 | `npm run verify:atlantic -- --assigned-proof ...` | Re-verified the recorded Account A application revert, Account C direct policy denial, Account B successful control, FaucetSponsor fee settlement, and unchanged A/B/C quotas against the public RPC. [Assigned-wallet evidence](evidence/atlantic-assigned-comparison.json) |
