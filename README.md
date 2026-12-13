@@ -6,7 +6,7 @@ Pharos Welcome lets a dApp sponsor a new user's first actions on Pharos Atlantic
 
 ## Hosted demo
 
-Use **Start onboarding** to create and connect a fresh Atlantic test wallet in the browser. Follow the Guide to activate it, sign its on-chain registration, and run a sponsored test. A fresh wallet can request a grant while operator funds are available, then sign a transfer to return the unused PHRS. Active wallets can go directly to registration. [Pharos Welcome](https://pharos-welcome.vercel.app) · [Judge demo](https://pharos-welcome.vercel.app/demo)
+Use **Start onboarding** to create and connect a fresh Atlantic test wallet in the browser. Follow the Guide to activate it, sign its on-chain registration, and run a sponsored test. A fresh wallet can request a grant while operator funds are available, then sign a transfer to return the unused PHRS. The sweep returns exactly the activation grant; any PHRS the wallet already held is preserved, so an earlier faucet claim cannot block activation. Active wallets can go directly to registration. [Pharos Welcome](https://pharos-welcome.vercel.app) · [Judge demo](https://pharos-welcome.vercel.app/demo)
 
 Confirmed registration unlocks **Run a test**. A wallet can complete up to three successful `runTest()` calls and inspect the fee payer in each receipt. Two direct native `0x53` calls verified that FaucetSponsor paid the fees while the registered wallet held 0 PHRS. [Live Guide](https://pharos-welcome.vercel.app/demo#guide-current) · [Atlantic evidence](evidence/atlantic-playground.json)
 

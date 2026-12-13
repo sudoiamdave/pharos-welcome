@@ -548,6 +548,7 @@ test("a browser wallet raw-signs the activation sweep instead of sending a trans
   const fixture = makeFixture();
   const price = 1_000_000_000n;
   const funding = 10_000_000_000_000_000n;
+  const extra = 50_000_000_000_000_000n;
   const transfer: BrowserTransfer = {
     nonce: 0, to: fixture.config.funder!, value: funding - 21_000n * price,
     gas: 21_000n, maxFeePerGas: price, maxPriorityFeePerGas: price,
@@ -583,7 +584,7 @@ test("a browser wallet raw-signs the activation sweep instead of sending a trans
   await page.route("**/api/config", (route) => route.fulfill({ json: fixture.config }));
   await page.route("**/api/wallet?**", (route) => route.fulfill({ json: {
     ...fixture.status, address: account.address, active: stage === "complete",
-    balanceWei: stage === "sweep" ? funding.toString() : "0",
+    balanceWei: stage === "sweep" ? (funding + extra).toString() : "0",
     eligibility: stage === "sweep" ? "activation-required" : "eligible",
     limit: 0, remaining: 0,
     activation: stage === "sweep" ? { phase: "sweep", sweep } : { phase: "complete" },
@@ -611,6 +612,7 @@ test("a browser wallet raw-signs the activation sweep instead of sending a trans
   await page.getByRole("button", { name: "Other wallet options" }).click();
   await page.getByRole("button", { name: /Connect browser wallet/ }).click();
   await expect(page.getByRole("heading", { name: "Finish activating your wallet" })).toBeVisible();
+  await expect(page.getByText("The existing 0.05 PHRS in this wallet stays in your wallet.")).toBeVisible();
   await page.getByRole("button", { name: "Sign activation transfer" }).click();
   await expect.poll(() => Boolean(raw)).toBe(true);
   const calls = await page.evaluate(() => (window as Window & {

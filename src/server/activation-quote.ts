@@ -6,11 +6,13 @@ import { ApiError } from "./http";
 type Sweep = NonNullable<ActivationState["sweep"]>;
 const gas = 21_000n;
 
-export function buildSweep(to: Address, balance: bigint, price: bigint, nonce: number): Sweep {
-  if (price <= 0n || balance <= gas * price) {
+export function buildSweep(to: Address, grant: bigint, price: bigint, nonce: number): Sweep {
+  if (price <= 0n || grant <= gas * price) {
     throw new ApiError(503, "activation_grant_low", "The activation grant cannot cover the return transfer.");
   }
-  return { to, valueWei: String(balance - gas * price), gas: String(gas), priceWei: String(price), nonce };
+  // Return exactly the activation grant. Any PHRS the wallet already held is
+  // preserved, so an earlier faucet claim cannot block activation.
+  return { to, valueWei: String(grant - gas * price), gas: String(gas), priceWei: String(price), nonce };
 }
 
 export async function verifySweep(raw: Hex, wallet: Address, sweep: Sweep): Promise<Hex> {

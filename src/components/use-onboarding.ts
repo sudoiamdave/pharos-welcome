@@ -194,12 +194,11 @@ export function useOnboarding() {
       || !status.activation.sweep || status.balanceWei === null) return;
     const quote = status.activation.sweep;
     await run("Signing activation transfer…", async (stillConnected) => {
-      const balance = BigInt(status.balanceWei!);
       const gas = BigInt(quote.gas);
       const price = BigInt(quote.priceWei);
       const value = BigInt(quote.valueWei);
       if (!config?.funder || !isAddressEqual(quote.to, config.funder)
-        || gas !== 21_000n || price <= 0n || value < 0n || value + gas * price !== balance
+        || gas !== 21_000n || price <= 0n || value < 0n
         || !Number.isSafeInteger(quote.nonce) || quote.nonce < 0) {
         throw new Error("Unexpected activation transfer.");
       }

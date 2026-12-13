@@ -46,12 +46,16 @@ function GuidePanel({ title, children }: { title: string; children: ReactNode })
 
 function ActivationStep({ state, check, disabled }: { state: ActivationState; check: OnboardingCheck; disabled: boolean }) {
   const sweep = state.phase === "sweep" ? state.sweep : undefined;
+  const grant = sweep ? BigInt(sweep.valueWei) + BigInt(sweep.gas) * BigInt(sweep.priceWei) : undefined;
+  const balance = check.status?.balanceWei ? BigInt(check.status.balanceWei) : undefined;
+  const preserved = grant !== undefined && balance !== undefined && balance > grant ? balance - grant : undefined;
   return (
     <GuidePanel title={sweep ? "Finish activating your wallet" : "Wallet activation"}>
       <p role={state.phase === "failed" ? "alert" : "status"}>{state.message ?? activationLabels[state.phase]}</p>
       {sweep ? (
         <>
           <p>Return <strong>{phrs(sweep.valueWei, 18)} PHRS</strong> to <code>{sweep.to}</code>. The rest of the grant covers the transfer fee.</p>
+          {preserved !== undefined && <p className="guide-note">The existing <strong>{phrs(String(preserved), 18)} PHRS</strong> in this wallet stays in your wallet.</p>}
           <button type="button" className="button button-primary" disabled={disabled} onClick={() => void check.sweep()}>
             Sign activation transfer <ArrowRight size={16} aria-hidden="true" />
           </button>

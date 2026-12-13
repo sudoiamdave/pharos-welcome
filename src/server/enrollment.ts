@@ -17,7 +17,7 @@ type FinalizedHead = { number: bigint; hash: Hex };
 type Purpose = "fund" | "warmup-fund" | "enroll";
 type Enrollment = {
   network: string; wallet: Address; invite: string; funded: number; grant: string; sweep: string | null;
-  sweep_hash: Hex | null; sweep_raw: Hex | null; completed: number;
+  sweep_hash: Hex | null; sweep_raw: Hex | null; sweep_excess: string | null; completed: number;
 };
 type OperatorOperation = {
   network: string; wallet: Address; purpose: Purpose; sender: Address; nonce: number; raw: Hex; hash: Hex;
@@ -174,7 +174,7 @@ function enrollmentRow(chain: Runtime, wallet: Address, invite: string, active: 
   return {
     network: enrollmentNetwork(chain), wallet, invite: hashText(invite),
     funded: Number(!active), grant: String(active ? 0n : chain.config.grant), sweep: null,
-    sweep_hash: null, sweep_raw: null, completed: Number(active && chain.config.faucetWarmup === true),
+    sweep_hash: null, sweep_raw: null, sweep_excess: null, completed: Number(active && chain.config.faucetWarmup === true),
   };
 }
 
@@ -262,11 +262,15 @@ export async function submitSweep(db: Database, chain: Runtime, wallet: Address,
     if (!result.matchedCount && (await load(db, chain, wallet))?.sweep_hash === hash) return { hash };
     throw new ApiError(409, "activation_fee_changed", "Atlantic fees changed. Review the updated transfer.");
   }
-  if (balance !== BigInt(row.grant) || nonce !== quoted.nonce) {
+  const grant = BigInt(row.grant);
+  if (balance < grant || nonce !== quoted.nonce) {
     if ((await load(db, chain, wallet))?.sweep_hash === hash) return { hash };
     throw new ApiError(409, "activation_balance_changed", "The activation balance or nonce has changed.");
   }
-  const updated = await enrollments.updateOne(unsubmitted, { $set: { sweep_hash: hash, sweep_raw: raw } });
+  const excess = balance - grant;
+  const updated = await enrollments.updateOne(unsubmitted, {
+    $set: { sweep_hash: hash, sweep_raw: raw, sweep_excess: String(excess) },
+  });
   if (!updated.matchedCount && (await load(db, chain, wallet))?.sweep_hash !== hash) {
     throw new ApiError(409, "sweep_in_progress", "Review the latest activation state and try again.");
   }
@@ -323,7 +327,7 @@ export async function submitSweepHash(db: Database, chain: Runtime, wallet: Addr
   await verifySweepHash(chain, wallet, hash, quoted);
   const updated = await db.collection<Enrollment>("enrollment").updateOne(
     { network: row.network, wallet, sweep_hash: null, sweep: row.sweep },
-    { $set: { sweep_hash: hash, sweep_raw: null } },
+    { $set: { sweep_hash: hash, sweep_raw: null, sweep_excess: null } },
   );
   if (!updated.matchedCount && (await load(db, chain, wallet))?.sweep_hash !== hash) {
     throw new ApiError(409, "sweep_in_progress", "Review the latest activation state and try again.");
@@ -349,8 +353,9 @@ async function requestSweep(db: Database, chain: Runtime, enrollment: Enrollment
       chain.client.getBalance({ address: wallet, blockNumber: block.number }),
       exists(chain, wallet, tag(block.number)),
     ]);
-    if (active && balance === 0n) return { phase: "enrolling", fundingHash, sweepHash };
-    return { phase: "failed", fundingHash, sweepHash, message: "The activated wallet must finish with 0 PHRS." };
+    const expected = enrollment.sweep_excess === null ? 0n : BigInt(enrollment.sweep_excess);
+    if (active && balance === expected) return { phase: "enrolling", fundingHash, sweepHash };
+    return { phase: "failed", fundingHash, sweepHash, message: "The activation transfer did not restore the wallet balance." };
   }
   if (enrollment.sweep) return { phase: "sweep", fundingHash, sweep: JSON.parse(enrollment.sweep) as Sweep };
   const signer = await operatorWallet(chain);
@@ -360,10 +365,10 @@ async function requestSweep(db: Database, chain: Runtime, enrollment: Enrollment
     chain.client.getTransactionCount({ address: wallet, blockNumber: block.number }),
     chain.client.getBlock({ blockTag: "latest" }),
   ]);
-  if (!active || balance !== BigInt(enrollment.grant) || nonce !== 0) {
-    return { phase: "failed", fundingHash, message: "This wallet no longer matches the fresh-wallet activation grant." };
+  if (!active || balance < BigInt(enrollment.grant)) {
+    return { phase: "failed", fundingHash, message: "This wallet no longer holds the activation grant." };
   }
-  const sweep = buildSweep(signer.address, balance, latest.baseFeePerGas ?? 0n, nonce);
+  const sweep = buildSweep(signer.address, BigInt(enrollment.grant), latest.baseFeePerGas ?? 0n, nonce);
   const updated = await db.collection<Enrollment>("enrollment").updateOne(
     { network: enrollment.network, wallet, sweep: null, completed: 0 },
     { $set: { sweep: JSON.stringify(sweep) } },
@@ -449,7 +454,8 @@ async function progressEnrollment(db: Database, chain: Runtime, lease: SyncLease
     const [active, balance] = await Promise.all([
       exists(chain, wallet, tag(block)), chain.client.getBalance({ address: wallet, blockNumber: block }),
     ]);
-    if (!active || balance !== 0n) return finish(2);
+    const expected = row.sweep_excess === null ? 0n : BigInt(row.sweep_excess);
+    if (!active || balance !== expected) return finish(2);
   }
   if (chain.config.faucetWarmup) return finish(1);
   const [limit] = await quota(chain, wallet, block);

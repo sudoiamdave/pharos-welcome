@@ -488,6 +488,32 @@ describe("configured native sponsorship (fixture RPC)", () => {
     expect(await walletStatus(db, chain, a.address)).toMatchObject({ balanceWei: "0", eligibility: "eligible" });
   });
 
+  it("returns only the activation grant when the wallet already held extra PHRS", async () => {
+    usePublicWarmup();
+    fixture.locked = 0n;
+    const extra = parseEther("0.05");
+    expect(await enroll(db, chain, a.address)).toEqual({ phase: "funding" });
+    expect(await runSync(db, chain.config)).toBe("complete");
+    fixture.account(a.address).balance += extra;
+    const activation = await activationStatus(db, chain, a.address);
+    expect(activation).toMatchObject({ phase: "sweep" });
+    const sweep = activation!.sweep!;
+    expect(BigInt(sweep.valueWei)).toBe(grant - 21_000n * price);
+    const raw = await a.signTransaction({
+      type: "eip1559", chainId: ATLANTIC_CHAIN_ID, nonce: sweep.nonce, to: sweep.to,
+      value: BigInt(sweep.valueWei), gas: BigInt(sweep.gas),
+      maxFeePerGas: BigInt(sweep.priceWei), maxPriorityFeePerGas: BigInt(sweep.priceWei),
+    });
+    expect(await submitSweep(db, chain, a.address, raw)).toEqual({ hash: keccak256(raw) });
+    expect(await runSync(db, chain.config)).toBe("complete");
+    expect(await runSync(db, chain.config)).toBe("complete");
+    expect(await activationStatus(db, chain, a.address)).toMatchObject({ phase: "complete" });
+    expect(fixture.account(a.address)).toMatchObject({ balance: extra, nonce: 1 });
+    expect(await walletStatus(db, chain, a.address)).toMatchObject({
+      balanceWei: String(extra), eligibility: "eligible", remaining: 1,
+    });
+  });
+
   it("reserves one public grant concurrently and frees the reservation once its transfer is reflected in the balance", async () => {
     usePublicWarmup();
     const grantWithFee = grant + 2n * 21_000n * price;
