@@ -7,7 +7,7 @@ import type { ActionId, SponsorQuote, TransactionRecord, WalletStatus } from "..
 import { parseNativeFields, signSponsoredTransaction, type DigestSigner } from "../lib/native";
 import { ATLANTIC_CHAIN_ID, FAUCET_SPONSOR } from "../lib/network";
 import {
-  ApiError, api, messageFor, sendBrowserTransaction, signBrowserDigest, signBrowserMessage, signIn, useWallet,
+  ApiError, api, messageFor, signBrowserDigest, signBrowserMessage, signBrowserTransaction, signIn, useWallet,
   type ConnectedWallet,
 } from "./wallet-provider";
 
@@ -210,10 +210,10 @@ export function useOnboarding() {
         });
         if (stillConnected()) await api("/api/activation/sweep", { raw });
       } else {
-        const hash = await sendBrowserTransaction(wallet.provider, wallet.address, {
+        const raw = await signBrowserTransaction(wallet.provider, wallet.address, {
           nonce: quote.nonce, to: quote.to, value, gas, maxFeePerGas: price, maxPriorityFeePerGas: price,
         });
-        if (stillConnected()) await api("/api/activation/sweep", { hash });
+        if (stillConnected()) await api("/api/activation/sweep", { raw });
       }
     });
   }

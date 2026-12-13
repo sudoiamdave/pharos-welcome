@@ -4,6 +4,7 @@ import { encodeFunctionData, numberToHex, parseTransaction, recoverMessageAddres
 import { generatePrivateKey, privateKeyToAccount } from "viem/accounts";
 import { onboardingAbi } from "../src/lib/contracts";
 import type { AppConfig, TransactionRecord, WalletStatus } from "../src/lib/model";
+import { browserTransferSigningHash, type BrowserTransfer } from "../src/lib/browser-transaction";
 import { decodeSignedSponsoredTransaction, nativeSigningHash, parseNativeFields } from "../src/lib/native";
 import { ATLANTIC_CHAIN_ID, ATLANTIC_EXPLORER, ATLANTIC_RPC, FAUCET_SPONSOR, SPONSOR_REGISTRY } from "../src/lib/network";
 
@@ -539,6 +540,84 @@ test("a browser wallet signs the session and raw native digest, then registers",
     __walletCalls?: { method: string; params?: unknown[] }[];
   }).__walletCalls ?? []);
   expect(calls.map(({ method }) => method)).toEqual(expect.arrayContaining(["personal_sign", "eth_sign"]));
+  expect(calls.find(({ method }) => method === "eth_sign")?.params).toEqual([account.address, digest]);
+});
+
+test("a browser wallet raw-signs the activation sweep instead of sending a transaction", async ({ page }) => {
+  const account = privateKeyToAccount(generatePrivateKey());
+  const fixture = makeFixture();
+  const price = 1_000_000_000n;
+  const funding = 10_000_000_000_000_000n;
+  const transfer: BrowserTransfer = {
+    nonce: 0, to: fixture.config.funder!, value: funding - 21_000n * price,
+    gas: 21_000n, maxFeePerGas: price, maxPriorityFeePerGas: price,
+  };
+  const sweep = {
+    to: transfer.to, valueWei: transfer.value.toString(), gas: "21000", priceWei: price.toString(), nonce: 0,
+  };
+  const digest = browserTransferSigningHash(transfer);
+  const authSignature = await account.signMessage({ message });
+  const digestSignature = await account.sign({ hash: digest });
+  let stage: "sweep" | "complete" = "sweep";
+  let raw: Hex | undefined;
+
+  await page.addInitScript(({ address, targetChain, auth, signed }) => {
+    const scope = window as Window & { __walletCalls?: { method: string; params?: unknown[] }[] };
+    scope.__walletCalls = [];
+    Object.defineProperty(window, "ethereum", { value: {
+      request: async ({ method, params }: { method: string; params?: unknown[] }) => {
+        scope.__walletCalls!.push({ method, params });
+        switch (method) {
+          case "eth_accounts":
+          case "eth_requestAccounts": return [address];
+          case "eth_chainId": return targetChain;
+          case "personal_sign": return auth;
+          case "eth_sign": return signed;
+          case "eth_sendTransaction": throw new Error("The activation sweep must not use eth_sendTransaction");
+          default: throw new Error(`Unsupported browser test method ${method}`);
+        }
+      },
+    } });
+  }, { address: account.address, targetChain: numberToHex(chainId), auth: authSignature, signed: digestSignature });
+
+  await page.route("**/api/config", (route) => route.fulfill({ json: fixture.config }));
+  await page.route("**/api/wallet?**", (route) => route.fulfill({ json: {
+    ...fixture.status, address: account.address, active: stage === "complete",
+    balanceWei: stage === "sweep" ? funding.toString() : "0",
+    eligibility: stage === "sweep" ? "activation-required" : "eligible",
+    limit: 0, remaining: 0,
+    activation: stage === "sweep" ? { phase: "sweep", sweep } : { phase: "complete" },
+    actions: fixture.status.actions.map((action) => ({ ...action, eligible: false })),
+  } }));
+  await mockAuth(page, account.address);
+  await page.route("**/api/activation/sweep", async (route) => {
+    const body = route.request().postDataJSON() as { raw?: Hex; hash?: Hex };
+    expect(body.hash).toBeUndefined();
+    expect(body.raw).toMatch(/^0x02[\da-f]+$/i);
+    const serializedTransaction = body.raw!;
+    const transaction = parseTransaction(serializedTransaction);
+    expect(transaction).toMatchObject({
+      type: "eip1559", chainId, nonce: 0, gas: 21_000n, value: transfer.value,
+      maxFeePerGas: price, maxPriorityFeePerGas: price,
+    });
+    expect(transaction.to?.toLowerCase()).toBe(transfer.to.toLowerCase());
+    expect(await recoverTransactionAddress({ serializedTransaction: serializedTransaction as `0x02${string}` })).toBe(account.address);
+    raw = serializedTransaction;
+    stage = "complete";
+    await route.fulfill({ status: 202, json: { hash: `0x${"2".repeat(64)}` } });
+  });
+
+  await page.goto("/demo", { waitUntil: "domcontentloaded" });
+  await page.getByRole("button", { name: "Other wallet options" }).click();
+  await page.getByRole("button", { name: /Connect browser wallet/ }).click();
+  await expect(page.getByRole("heading", { name: "Finish activating your wallet" })).toBeVisible();
+  await page.getByRole("button", { name: "Sign activation transfer" }).click();
+  await expect.poll(() => Boolean(raw)).toBe(true);
+  const calls = await page.evaluate(() => (window as Window & {
+    __walletCalls?: { method: string; params?: unknown[] }[];
+  }).__walletCalls ?? []);
+  expect(calls.map(({ method }) => method)).toContain("eth_sign");
+  expect(calls.map(({ method }) => method)).not.toContain("eth_sendTransaction");
   expect(calls.find(({ method }) => method === "eth_sign")?.params).toEqual([account.address, digest]);
 });
 

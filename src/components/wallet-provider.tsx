@@ -5,6 +5,9 @@ import {
   formatUnits, getAddress, isAddressEqual, numberToHex, parseSignature, recoverAddress, stringToHex,
   type Address, type EIP1193Provider, type Hex, type PrivateKeyAccount,
 } from "viem";
+import {
+  assembleBrowserTransfer, browserTransferSigningHash, type BrowserTransfer,
+} from "../lib/browser-transaction";
 import { ATLANTIC_CHAIN_ID, ATLANTIC_EXPLORER, ATLANTIC_RPC } from "../lib/network";
 import type { AppConfig } from "../lib/model";
 
@@ -29,15 +32,6 @@ export class ApiError extends Error {
 }
 
 export class WalletCapabilityError extends Error {}
-
-type BrowserTransaction = {
-  nonce: number;
-  to: Address;
-  value: bigint;
-  gas: bigint;
-  maxFeePerGas: bigint;
-  maxPriorityFeePerGas: bigint;
-};
 
 function rejectableMessage(error: unknown) {
   return error && typeof error === "object" && "code" in error && error.code === 4001;
@@ -96,28 +90,11 @@ export async function signBrowserDigest(provider: EIP1193Provider, address: Addr
   return signature as Hex;
 }
 
-export async function sendBrowserTransaction(
-  provider: EIP1193Provider, address: Address, transaction: BrowserTransaction,
+export async function signBrowserTransaction(
+  provider: EIP1193Provider, address: Address, transfer: BrowserTransfer,
 ): Promise<Hex> {
-  const hash = await provider.request({
-    method: "eth_sendTransaction",
-    params: [{
-      from: address,
-      to: transaction.to,
-      value: numberToHex(transaction.value),
-      gas: numberToHex(transaction.gas),
-      maxFeePerGas: numberToHex(transaction.maxFeePerGas),
-      maxPriorityFeePerGas: numberToHex(transaction.maxPriorityFeePerGas),
-      nonce: numberToHex(transaction.nonce),
-      chainId: numberToHex(ATLANTIC_CHAIN_ID),
-      type: "0x2",
-      accessList: [],
-    }],
-  });
-  if (typeof hash !== "string" || !/^0x[\da-f]{64}$/i.test(hash)) {
-    throw new Error("The browser wallet did not return a transaction hash.");
-  }
-  return hash as Hex;
+  const signature = parseSignature(await signBrowserDigest(provider, address, browserTransferSigningHash(transfer)));
+  return assembleBrowserTransfer(transfer, signature, address);
 }
 
 const authPaths = new Set(["/api/auth/challenge", "/api/auth/logout", "/api/auth/session"]);
@@ -215,10 +192,40 @@ export async function signIn(address: Address, sign: (message: string) => Promis
   await api("/api/auth/session", { address, message, signature }, signal);
 }
 
+function nestedRecord(value: unknown, depth = 0): Record<string, unknown> | undefined {
+  if (depth > 4 || !value || typeof value !== "object") return undefined;
+  const record = value as Record<string, unknown>;
+  if (record.code === 4001) return record;
+  const data = record.data;
+  if (data && typeof data === "object" && (data as Record<string, unknown>).code === 4001) {
+    return data as Record<string, unknown>;
+  }
+  return nestedRecord(record.cause, depth + 1);
+}
+
+function walletMessage(error: unknown, depth = 0): string | undefined {
+  if (depth > 4 || !error || typeof error !== "object") return undefined;
+  const record = error as Record<string, unknown>;
+  const data = record.data;
+  if (data && typeof data === "object") {
+    const message = (data as Record<string, unknown>).message;
+    if (typeof message === "string" && message.trim()) return message;
+  }
+  for (const key of ["shortMessage", "message"]) {
+    const message = record[key];
+    if (typeof message === "string" && message.trim()) return message;
+  }
+  return walletMessage(record.cause, depth + 1);
+}
+
 export function messageFor(error: unknown) {
   if (error instanceof ApiError) return error.message;
   if (error instanceof WalletCapabilityError) return error.message;
-  if (error && typeof error === "object" && "code" in error && error.code === 4001) return "The request was declined in your wallet.";
+  const rejected = nestedRecord(error);
+  if (rejected) return "The request was declined in your wallet.";
+  const detail = walletMessage(error);
+  if (detail && /user (?:rejected|denied|cancell?ed)/i.test(detail)) return "The request was declined in your wallet.";
+  if (detail) return detail.length > 240 ? `${detail.slice(0, 237)}…` : detail;
   return "This step could not complete. Check your wallet and try again.";
 }
 
